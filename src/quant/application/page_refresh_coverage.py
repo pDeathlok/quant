@@ -43,7 +43,7 @@ PAGE_REFRESH_CONTRACTS = (
         "chan_model_primary", "chan_model_expanded", "chan_model_high_conviction",
     )),
     PageRefreshContract("long", "trade_daily", ("product.long_pools",),
-                        ("tea", "tea_safe", "v44", "blood_chip")),
+                        ("tea", "tea_safe", "v44", "blood_chip", "value_kdj")),
     PageRefreshContract("cb", "trade_daily", ("product.cb_grid",), (
         "core_market_scaled_market_gate", "return_core_trend_rebound",
         "strict_dynamic_floor98_grid", "strict_dynamic_no_floor_grid",
@@ -72,7 +72,7 @@ OPTIONAL_REFRESH_DEPENDENCIES = {
 }
 
 LONG_VARIANT_EXPOSURE = {
-    "visible_buttons": ("tea", "blood_chip"),
+    "visible_buttons": ("tea", "blood_chip", "value_kdj"),
     "daily_compatibility_outputs": ("tea_safe", "v44"),
     "catalog_only_not_daily": ("v43", "v34"),
 }

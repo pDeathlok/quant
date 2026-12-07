@@ -20,6 +20,7 @@ OUTPUT_PATH = ROOT / "docs" / "factor_catalog.md"
 LAYER_ORDER = (
     "project_daily",
     "project_daily_candidate",
+    "price_volume_candidates",
     "candlestick_context_research",
     "right_side_rule",
     "right_side_identity",

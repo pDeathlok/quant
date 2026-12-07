@@ -48,6 +48,7 @@ from quant.features.right_side_factor_contract import (
 )
 from quant.research.right_side_unified_features import RULE_FEATURE_COLUMNS
 from quant.features.long_weekly_factors import build_long_weekly_factor_frame, long_model_candidate_columns
+from quant.features.price_volume_candidates import PRICE_VOLUME_CANDIDATE_COLUMNS
 from quant.features.project_factor_layer import (
     LEGACY_PRODUCTION_FACTOR_SCHEMA_VERSION,
     PROJECT_FACTOR_SCHEMA_VERSION,
@@ -192,6 +193,7 @@ def test_registry_governance_separates_canonical_alias_and_lifecycle() -> None:
         + len(MARKET_BREADTH_RESEARCH_FEATURE_COLUMNS)
         + len(CANDLE_CONTEXT_RESEARCH_FEATURE_COLUMNS)
         + len(INDEX_MA_STATE_FEATURE_COLUMNS)
+        + len(PRICE_VOLUME_CANDIDATE_COLUMNS)
     )
     assert role_counts.to_dict() == {
         "feature": 583 + len(LEFT_SIDE_RULE_FEATURE_COLUMNS),
@@ -201,6 +203,7 @@ def test_registry_governance_separates_canonical_alias_and_lifecycle() -> None:
             + len(MARKET_BREADTH_RESEARCH_FEATURE_COLUMNS)
             + len(CANDLE_CONTEXT_RESEARCH_FEATURE_COLUMNS)
             + len(INDEX_MA_STATE_FEATURE_COLUMNS)
+            + len(PRICE_VOLUME_CANDIDATE_COLUMNS)
         ),
     }
     assert FACTOR_ALIAS_TARGETS == {}

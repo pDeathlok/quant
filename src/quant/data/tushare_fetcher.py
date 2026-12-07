@@ -115,6 +115,9 @@ class TushareDataFetcher:
         
         # 直接使用token初始化pro接口，避免ts.set_token()写入文件
         self.pro = ts.pro_api(self.token)
+        # The SDK's legacy HTTP endpoint can fail while the same host serves HTTPS.
+        if getattr(self.pro, "_DataApi__http_url", None) == "http://api.waditu.com/dataapi":
+            self.pro._DataApi__http_url = "https://api.waditu.com/dataapi"
         
         # 设置缓存
         self.cache_dir = Path(cache_dir)

@@ -46,10 +46,10 @@ def entry_candidates(rows, policy, equity, fee, margin, funded=True):
     return sorted(candidates, key=lambda x: (-x[0], x[1]))
 
 
-def switch_cost(rows, positions, equity, fee, margin):
+def switch_cost(rows, positions, equity, fee, margin, max_lots=1):
     closing = sum(abs(lots)*price*fee for lots, price in positions.values())
-    possible = [r.entry_open*r.multiplier for r in rows
-                if any(affordable(r, side, equity-closing, fee, margin) for side in (1, -1))]
+    possible = [n*r.entry_open*r.multiplier for r in rows for n in range(1, max_lots+1)
+                if any(affordable(r, side, (equity-closing)/n, fee, margin) for side in (1, -1))]
     # Next opening's instrument is unknown; use the largest currently affordable
     # notional rather than a future quote. This is a decision estimate, not a fee charge.
     return closing + max(possible)*fee if possible else None

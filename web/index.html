@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>策略工作台</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20260617" />
-    <link rel="stylesheet" href="./styles.css?v=20260720-allotment-divider-v10-20260722-long-recommendation-v1-watchlist-scores-v1-watchlist-alerts-v5-20260730-allotment-xueqiu-v1-20260730-grid-shrink-v2-20260730-mobile-toolbar-v1-20260802-long-good-price-v5-metrics-20260803-price-score-forecast-years-v1-price-band-sort-v1-20260810-blood-chip-long-v2-survival-mobile-20260810-blood-chip-xueqiu-v1-20260812-operation-plans-v1-watchlist-alert-hit-lines-v3-long-value-alerts-v1-operation-plan-checklist-v1-20260827-short-side-badges-v1-score-normalization-v1-short-side-filter-v1-fine-score-bands-v2-ranknet-20261101-transition-right-v3-20261102-watchlist-alert-filter-v1-multi-regime-v1-short-etf-flow-v1-review-v2-chan-guide-v1-portfolio-20261112-futures-20261115-retained-v3-20261116-refresh-step-count" />
+    <link rel="stylesheet" href="./styles.css?v=20260720-allotment-divider-v10-20260722-long-recommendation-v1-watchlist-scores-v1-watchlist-alerts-v5-20260730-allotment-xueqiu-v1-20260730-grid-shrink-v2-20260730-mobile-toolbar-v1-20260802-long-good-price-v5-metrics-20260803-price-score-forecast-years-v1-price-band-sort-v1-20260810-blood-chip-long-v2-survival-mobile-20260810-blood-chip-xueqiu-v1-20260812-operation-plans-v1-watchlist-alert-hit-lines-v3-long-value-alerts-v1-operation-plan-checklist-v1-20260827-short-side-badges-v1-score-normalization-v1-short-side-filter-v1-fine-score-bands-v2-ranknet-20261101-transition-right-v3-20261102-watchlist-alert-filter-v1-multi-regime-v1-short-etf-flow-v1-review-v2-chan-guide-v1-portfolio-20261112-futures-20261115-retained-v3-20261116-refresh-step-count-20261202-value-kdj-v3" />
     <link rel="modulepreload" href="/core/api-client.js" />
     <link rel="modulepreload" href="/core/formatters.js" />
   </head>
@@ -44,6 +44,10 @@
             <button class="long-variant-button" type="button" data-long-variant="blood_chip">
               <strong>带血筹修复</strong>
               <span>冲击吸收 · 次日观察 · 中期持有</span>
+            </button>
+            <button class="long-variant-button" type="button" data-long-variant="value_kdj">
+              <strong>低估抗跌 · 同行改善</strong>
+              <span>每日筛选 · 月 KDJ</span>
             </button>
           </div>
           <button id="longPoolRefresh" class="secondary-button" type="button">刷新当前子策略</button>
@@ -446,6 +450,10 @@
             <strong>带血筹修复</strong>
             <span>20% / 30% / 50%</span>
           </button>
+          <button class="long-variant-button" type="button" data-long-variant="value_kdj">
+            <strong>低估抗跌 · 同行改善</strong>
+            <span>每日筛选 · 月 KDJ</span>
+          </button>
         </div>
 
         <section class="long-overview-grid" data-long-default-panel aria-label="长线策略概览">
@@ -565,6 +573,33 @@
             </table>
           </div>
           <p id="longPriceBandConclusion" class="long-price-band-conclusion"></p>
+        </section>
+
+        <section id="valueKdjLongContent" class="panel hidden">
+          <div class="panel-head"><div>
+            <h3>次日首仓观察名单</h3>
+            <span id="valueKdjMeta" aria-live="polite">等待加载</span>
+          </div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>股票</th><th>20 日涨跌幅</th><th>月 K / J</th><th>PE 分位 / 市赚率分位</th><th>同行与报告期</th><th>毛利率同比变化</th><th>经营现金流占营收比同比变化</th></tr></thead>
+            <tbody id="valueKdjRows"></tbody>
+          </table></div>
+          <div class="panel-head"><div>
+            <h3>次交易日首买核验</h3>
+            <span id="valueKdjEntryMeta" aria-live="polite"></span>
+          </div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>股票</th><th>买点触发</th><th>开盘价</th><th>开盘跳空</th><th>模拟首仓</th><th>核验结果</th></tr></thead>
+            <tbody id="valueKdjEntryRows"></tbody>
+          </table></div>
+          <div class="value-kdj-rules">
+          <h3>准入与交易规则</h3>
+          <p>上市满十年的非金融 A 股，当月满 10 个有效交易日后逐日更新月 KDJ。K ≤ 35、J ≤ 20，0 ＜ PE ≤ 25，已公告年报 ROE ≥ 8%。PE 和市赚率（PE ÷ 按百分数表示的 ROE）均在自身近十年底部 20%。归母净利润为正且至少为去年同期的 80%，经营现金流非负或净流出同比收窄。同股原始观察点间隔至少 253 个交易日。</p>
+          <p>沪深 300 近 20 日下跌、至少三分之二有效股票下跌，且个股跑赢指数。剔除标的自身后，同行毛利率或经营现金流占营收比的同比变化中位数至少一项为正。同行至少 8 家且覆盖半数，优先取申万二级，覆盖不足再取一级。</p>
+          <p>每股预算 10 万元。次日开盘跳空幅度不超过 3% 且可成交，首批最多买 4 万元。后续月末仍低估且月 KDJ 低位，较首买可比价跌至少 8%，次日开盘仍低至少 6% 且可成交，再买最多 3 万元。已投入仓位合计扣费净赚 10% 时全部止盈。年报 ROE 低于 8% 或低于信号时的 70%、触发风险状态或满 252 个交易日时按成交约束退出。</p>
+          <h3>历史回测</h3>
+          <p>2016 年 1 月至 2025 年 10 月，共 34 笔开仓，覆盖 16 个信号月。半年 31/34 达标，平均实投净收益 7.83%。一年 32/34 达标，平均实投净收益 9.45%，按每笔预留预算计算为 4.16%。成交按实际价格、整手和 T+1 核算，往返费用按 0.30% 计。</p>
+          </div>
         </section>
 
         <div id="bloodChipLongContent" class="blood-chip-long-content hidden">
@@ -1259,6 +1294,6 @@
         </div>
       </form>
     </dialog>
-    <script type="module" src="./app.js?v=20260720-watchlist-reorder-v5-20260722-long-recommendation-v1-watchlist-scores-v1-similar-background-refresh-v2-watchlist-alerts-v4-default-similar-v1-20260729-watchlist-async-add-v1-20260730-watchlist-fast-delete-v1-20260730-allotment-refresh-quality-v1-20260730-allotment-xueqiu-v1-20260730-xueqiu-bj920-v2-20260730-button-performance-v2-modular-core-v1-20260731-allotment-watchlist-note-v1-20260802-data-quality-v1-20260802-long-good-price-v5-metrics-20260803-watchlist-auto-refresh-v2-20260803-price-score-forecast-years-v1-long-judgement-v2-price-band-sort-v1-20260803-refresh-status-v1-long-valuation-sort-v1-20260809-allotment-cache-contract-v1-20260810-blood-chip-long-v2-survival-scale-in-rate-fix-20260810-blood-chip-xueqiu-v1-20260811-short-xueqiu-v1-20260812-operation-plans-v3-next-day-default-watchlist-alert-hit-lines-v2-long-value-alerts-v1-operation-plan-checklist-v1-20260827-short-side-badges-v1-score-normalization-v1-short-side-filter-v1-fine-score-bands-v2-ranknet-20261101-transition-right-v3-20261102-watchlist-alert-filter-v1-multi-regime-v2-short-etf-flow-v1-operation-plan-draft-v1-review-v2-chan-guide-v1-portfolio-20261112-futures-20261115-retained-v3-20261116-refresh-step-count"></script>
+    <script type="module" src="./app.js?v=20260720-watchlist-reorder-v5-20260722-long-recommendation-v1-watchlist-scores-v1-similar-background-refresh-v2-watchlist-alerts-v4-default-similar-v1-20260729-watchlist-async-add-v1-20260730-watchlist-fast-delete-v1-20260730-allotment-refresh-quality-v1-20260730-allotment-xueqiu-v1-20260730-xueqiu-bj920-v2-20260730-button-performance-v2-modular-core-v1-20260731-allotment-watchlist-note-v1-20260802-data-quality-v1-20260802-long-good-price-v5-metrics-20260803-watchlist-auto-refresh-v2-20260803-price-score-forecast-years-v1-long-judgement-v2-price-band-sort-v1-20260803-refresh-status-v1-long-valuation-sort-v1-20260809-allotment-cache-contract-v1-20260810-blood-chip-long-v2-survival-scale-in-rate-fix-20260810-blood-chip-xueqiu-v1-20260811-short-xueqiu-v1-20260812-operation-plans-v3-next-day-default-watchlist-alert-hit-lines-v2-long-value-alerts-v1-operation-plan-checklist-v1-20260827-short-side-badges-v1-score-normalization-v1-short-side-filter-v1-fine-score-bands-v2-ranknet-20261101-transition-right-v3-20261102-watchlist-alert-filter-v1-multi-regime-v2-short-etf-flow-v1-operation-plan-draft-v1-review-v2-chan-guide-v1-portfolio-20261112-futures-20261115-retained-v3-20261116-refresh-step-count-20261202-value-kdj-v3"></script>
   </body>
 </html>

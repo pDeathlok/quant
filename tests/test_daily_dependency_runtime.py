@@ -53,18 +53,19 @@ def _long_results() -> dict:
         "variants": [{"variant": key, "signal_date": "2026-11-13"}
                      for key in ("tea", "tea_safe", "v44")],
         "blood_chip": {"signal_date": "2026-11-13", "candidates": 0},
+        "value_kdj": {"signal_date": "2026-11-13", "candidates": 0},
     }}
 
 
-@pytest.mark.parametrize("key", ("tea", "tea_safe", "v44", "blood_chip"))
+@pytest.mark.parametrize("key", ("tea", "tea_safe", "v44", "blood_chip", "value_kdj"))
 @pytest.mark.parametrize("fault", ("absent", "undated", "invalid", "stale", "future", "failed"))
 def test_long_gate_requires_every_variant_date(tmp_path: Path, key: str, fault: str) -> None:
     results = _long_results()
     payload = results["long_stock_pool"]
-    item = (payload["blood_chip"] if key == "blood_chip" else
+    item = (payload[key] if key in ("blood_chip", "value_kdj") else
             next(row for row in payload["variants"] if row["variant"] == key))
     if fault == "absent":
-        if key == "blood_chip":
+        if key in ("blood_chip", "value_kdj"):
             del payload[key]
         else:
             payload["variants"].remove(item)

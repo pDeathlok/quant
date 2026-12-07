@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
+PUBLICATION_BUSY_ERROR = "Another publication is already running"
+
+
 class PublicationError(RuntimeError):
     """A result cannot be read or published as a committed generation."""
 
@@ -154,6 +157,21 @@ class PublicationStore:
     def directory(self) -> Path:
         return self.root / "data/publications"
 
+    @property
+    def writer_lock_path(self) -> Path:
+        return self.directory / "writer.lock"
+
+    def writer_is_active(self) -> bool:
+        try:
+            with self.writer_lock_path.open("rb") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+        except FileNotFoundError:
+            pass
+        return False
+
     def view(self, requested_generation: str | None = None) -> PublicationView:
         pointer = self.directory / "current.json"
         if not pointer.exists():
@@ -220,11 +238,11 @@ class PublicationStore:
         generation = self._valid_id(run_id)
         registry = ArtifactRegistry(self.root)
         self.directory.mkdir(parents=True, exist_ok=True)
-        with (self.directory / "writer.lock").open("a+") as lock:
+        with self.writer_lock_path.open("a+") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise PublicationError("Another publication is already running") from exc
+                raise PublicationError(PUBLICATION_BUSY_ERROR) from exc
             try:
                 previous = self.view()
                 if previous.generation is None:

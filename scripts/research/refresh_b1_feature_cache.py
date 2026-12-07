@@ -213,16 +213,17 @@ def _process_active_candidate_frame(
         daily = daily[
             daily["date"].between(history_start, target_date)
         ].reset_index(drop=True)
-        if len(daily) < 130 or daily["date"].max() < target_date:
+        target_rows = daily.loc[daily["date"].eq(target_date)]
+        if len(daily) < 130 or target_rows.empty:
             return None, (
                 f"{symbol}: insufficient/current daily history rows={len(daily)} "
                 f"latest={daily['date'].max() if not daily.empty else None}"
             ), None
-        name = (
-            str(daily["name"].dropna().iloc[0])
-            if "name" in daily.columns and daily["name"].notna().any()
-            else ""
-        )
+        # A stock can enter or leave ST during the historical feature window.
+        names = target_rows.get("name", pd.Series(dtype=object)).dropna().astype(str).str.strip()
+        if names.empty or not names.iloc[0] or names.iloc[0] == symbol:
+            return None, f"{symbol}: missing stock name for {target_date.date()}", None
+        name = names.iloc[0]
         if "ST" in name.upper() or "退" in name:
             return None, None, f"{symbol}: target signal belongs to ST/delisting stock"
 

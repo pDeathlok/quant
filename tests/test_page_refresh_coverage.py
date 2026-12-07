@@ -96,7 +96,7 @@ def test_long_visible_buttons_do_not_include_historical_catalog_variants() -> No
     parser = Buttons()
     parser.feed((ROOT / "web/index.html").read_text())
     assert set(parser.variants) == set(LONG_VARIANT_EXPOSURE["visible_buttons"])
-    assert len(parser.variants) == 4  # Desktop and mobile controls.
+    assert len(parser.variants) == 2 * len(LONG_VARIANT_EXPOSURE["visible_buttons"])  # Desktop and mobile controls.
     page = next(page for page in PAGE_REFRESH_CONTRACTS if page.tab == "long")
     assert set(page.strategies) == set(LONG_VARIANT_EXPOSURE["visible_buttons"]) | set(
         LONG_VARIANT_EXPOSURE["daily_compatibility_outputs"],
@@ -112,7 +112,8 @@ def test_long_and_transition_variants_all_have_required_evidence() -> None:
         variants = {spec.expected_value for spec in evidence if spec.adapter == "result_variant"}
         if tab == "long":
             assert any(spec.locator == "long_stock_pool.blood_chip" and spec.required for spec in evidence)
-            variants.add("blood_chip")
+            assert any(spec.locator == "long_stock_pool.value_kdj" and spec.required for spec in evidence)
+            variants.update(("blood_chip", "value_kdj"))
         assert variants == set(page.strategies)
         assert all(spec.required for spec in evidence)
 

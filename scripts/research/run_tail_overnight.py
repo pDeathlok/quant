@@ -22,6 +22,7 @@ from threadpoolctl import threadpool_limits
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from quant.features.price_volume_candidates import rolling_overnight_return_mean  # noqa: E402
 from quant.features.variable_library import (  # noqa: E402
     DAILY_BASIC_PROJECT_FACTOR_COLUMNS,
     PROJECT_FACTOR_COLUMNS,
@@ -185,8 +186,8 @@ def raw_lag_features(daily):
         f[f"daily_return_mean_{n}"] = ret.groupby(group).transform(
             lambda s: s.rolling(n, min_periods=n).mean()
         )
-        f[f"daily_gap_mean_{n}"] = gap.groupby(group).transform(
-            lambda s: s.rolling(n, min_periods=n).mean()
+        f[f"daily_gap_mean_{n}"] = rolling_overnight_return_mean(
+            daily.open, daily.pre_close, group, n
         )
         f[f"daily_gap_std_{n}"] = gap.groupby(group).transform(
             lambda s: s.rolling(n, min_periods=n).std()

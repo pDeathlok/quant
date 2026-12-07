@@ -5,7 +5,7 @@
 
 extern "C" int equity_replay(const double* x, const double* close, const double* f, const double* evidence, const double* soft,
  const int* calendar, int contracts, int days, int start, int count, int policy,
- int variant, int bps, int overlay, int reentry, int regime, int evidence_model, int soft_exit, int evidence_count, double capital, double fee, double margin, double floor,
+ int variant, int bps, int overlay, int reentry, int regime, int evidence_model, int soft_exit, int evidence_count, int max_lots, double capital, double fee, double margin, double floor,
  double* out, double* trace) {
     const int P=4, F=15;
     int held=-1, code=-1, side=0, opened=-1, mean_streak=0, tail_streak=0;
@@ -13,6 +13,7 @@ extern "C" int equity_replay(const double* x, const double* close, const double*
     double equity=capital, peak=capital, dd=0, mark=0, entry_equity=capital, fees=0;
     double profit_peak=0.;
     int soft_streak=0,entry_limit=20;
+    int quantity=0, entry_quantity=1;
     bool force_flat=false, halted=false;
     int last_exit[4][2];
     for(int p=0;p<4;++p) for(int s=0;s<2;++s) last_exit[p][s]=-100000;
@@ -37,14 +38,14 @@ extern "C" int equity_replay(const double* x, const double* close, const double*
         double liquidatable=equity;
         if(held>=0){
             double cn=close[d*contracts+code]*row(d,held)[4];
-            liquidatable+=side*(cn-mark)-cn*fee;
+            liquidatable+=quantity*(side*(cn-mark)-cn*fee);
         }
         if(overlay==3 || overlay==4) halted=halted || liquidatable<=floor;
         if(!halted && held>=0){
             const double* r=row(d,held);
             double previous_close=close[d*contracts+code]*r[4];
             if(!std::isfinite(previous_close)) return 2;
-            double close_pnl=equity-entry_equity+side*(previous_close-mark)-previous_close*fee;
+            double close_pnl=equity-entry_equity+quantity*(side*(previous_close-mark)-previous_close*fee);
             profit_peak=std::max(profit_peak,close_pnl);
             bool exit=d-opened>=20 || (policy==3 && (side>0?r[10]:r[9])>=.35);
             if((overlay==2 || overlay==4) && close_pnl<=-.05*entry_equity) exit=true;
@@ -70,13 +71,13 @@ extern "C" int equity_replay(const double* x, const double* close, const double*
                 if(state[4]!=side) return 3;
                 double net=variant==2?state[0]:state[1];
                 mean_streak=(std::isfinite(net)&&net<=0)?mean_streak+1:0;
-                double close_equity=equity+side*(previous_close-mark);
-                double tail_fraction=close_equity>0?state[2]*state[3]/close_equity:INFINITY;
+                double close_equity=equity+quantity*side*(previous_close-mark);
+                double tail_fraction=close_equity>0?quantity*state[2]*state[3]/close_equity:INFINITY;
                 tail_streak=(std::isfinite(state[2])&&tail_fraction>.05)?tail_streak+1:0;
                 exit=mean_streak>=2 || (variant==4 && tail_streak>=2);
             }
             if(!exit && variant==1 && close_pnl<=-.05*entry_equity) exit=true;
-            if(!exit && reserve(r,side,equity)) wanted=held;
+            if(!exit && reserve(r,side,equity/quantity)) wanted=held;
         } else if(!halted && calendar[d]){
             double best=-INFINITY;
             for(int p=0;p<P;++p){
@@ -103,23 +104,30 @@ extern "C" int equity_replay(const double* x, const double* close, const double*
             }
             if(raw>0){++demand;if(funded==0) ++blocked;}
             if(wanted>=0){
+                entry_quantity=1;
+                const double* sizing=row(d,wanted);
+                double n=sizing[1]*sizing[4];
+                for(int q=2;q<=max_lots;++q)
+                    if(equity/q>=n*(margin+fee) && reserve(sizing,sign,equity/q-n*fee)) entry_quantity=q;
                 opened=d;entry_equity=equity;mean_streak=tail_streak=soft_streak=0;profit_peak=0.;
                 int state=(int)row(d,wanted)[14];
                 entry_limit=soft_exit==8?5:soft_exit==3?10:(soft_exit==4 || soft_exit==7)?(state==sign?20:state==0?10:5):20;
             }
         }
-        bool forced=force_flat || (held>=0 && equity<mark*margin);
+        bool forced=force_flat || (held>=0 && equity<quantity*mark*margin);
         if(forced){wanted=-1;++forced_count;}
         int newcode=wanted>=0?(int)row(d,wanted)[13]:-1;
+        int new_quantity=wanted>=0?(held>=0?quantity:entry_quantity):0;
         auto cost=[&](){
-            if(held>=0 && wanted>=0 && code==newcode && side==sign) return 0.;
-            double value=held>=0?mark*fee:0.;
-            if(wanted>=0) value+=row(d,wanted)[1]*row(d,wanted)[4]*fee;
+            if(held>=0 && wanted>=0 && code==newcode && side==sign) return std::abs(quantity-new_quantity)*mark*fee;
+            double value=held>=0?quantity*mark*fee:0.;
+            if(wanted>=0) value+=new_quantity*row(d,wanted)[1]*row(d,wanted)[4]*fee;
             return value;
         };
         double costs=cost();
-        if(wanted>=0 && equity<row(d,wanted)[1]*row(d,wanted)[4]*margin+costs){
-            wanted=-1;newcode=-1;costs=cost();
+        while(wanted>=0 && equity<new_quantity*row(d,wanted)[1]*row(d,wanted)[4]*margin+costs){
+            if(--new_quantity==0){wanted=-1;newcode=-1;}
+            costs=cost();
         }
         double gross=0;
         force_flat=false;
@@ -127,23 +135,23 @@ extern "C" int equity_replay(const double* x, const double* close, const double*
             const double* r=row(d,wanted);
             if(held<0 || held!=wanted || side!=sign) ++trades;
             ++active;
-            gross=sign*(r[2]-r[1])*r[4];
-            force_flat=equity-costs+sign*(r[3]-r[1])*r[4]<r[3]*r[4]*margin;
+            gross=new_quantity*sign*(r[2]-r[1])*r[4];
+            force_flat=equity-costs+new_quantity*sign*(r[3]-r[1])*r[4]<new_quantity*r[3]*r[4]*margin;
             if(force_flat) ++breaches;
         }
         double pnl=gross-costs;
         equity+=pnl;
         if(held>=0 && (wanted!=held || sign!=side)) last_exit[held][side>0?1:0]=d;
-        held=wanted;code=newcode;side=sign;
+        held=wanted;code=newcode;side=sign;quantity=new_quantity;
         mark=held>=0?row(d,held)[2]*row(d,held)[4]:0.;
-        if(k==count-1 && held>=0){double closing=mark*fee;equity-=closing;pnl-=closing;costs+=closing;}
+        if(k==count-1 && held>=0){double closing=quantity*mark*fee;equity-=closing;pnl-=closing;costs+=closing;}
         fees+=costs;
         peak=std::max(peak,equity);
         dd=std::min(dd,equity/peak-1);
         if(trace){
             double* t=trace+k*10;
-            t[0]=pnl;t[1]=equity;t[2]=held>=0?1:0;t[3]=costs;t[4]=forced;t[5]=force_flat;
-            t[6]=raw;t[7]=funded;t[8]=code;t[9]=held>=0?side:0;
+            t[0]=pnl;t[1]=equity;t[2]=quantity;t[3]=costs;t[4]=forced;t[5]=force_flat;
+            t[6]=raw;t[7]=funded;t[8]=code;t[9]=held>=0?side*quantity:0;
         }
     }
     out[0]=equity/capital-1;out[1]=dd;out[2]=trades;out[3]=active;out[4]=forced_count;

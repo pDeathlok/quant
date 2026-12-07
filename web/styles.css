@@ -5380,7 +5380,7 @@ tbody tr.selected-row:hover td {
   .long-variant-mobile-control {
     display: grid;
     gap: 8px;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
     margin-bottom: 12px;
   }
 
@@ -6362,4 +6362,15 @@ tbody tr.selected-row:hover td {
 @media(max-width:700px) {
   .if-strategy-card { min-height:115px; }
   .if-opening .panel-head > .secondary-button { width:100%; }
+}
+
+.value-kdj-rules {
+  padding: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.value-kdj-rules p {
+  max-width: 80ch;
+  margin: 8px 0 16px;
+  line-height: 1.7;
 }

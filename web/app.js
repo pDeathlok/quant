@@ -35,6 +35,7 @@ const state = {
   selectedSymbol: null,
   query: "",
   signalDate: "",
+  userSelectedSignalDate: false,
   calendar: null,
   calendarOpen: false,
   calendarMonth: "",
@@ -2202,7 +2203,8 @@ async function loadCalendar(options = {}) {
   state.calendar = payload;
   const latestPageDate = state.activePage === "chan"
     ? (state.calendar.latest_chan_snapshot_date || state.calendar.latest_chan_signal_date)
-    : state.calendar.latest_signal_date;
+    : state.activePage === "long" && state.longVariant === "value_kdj"
+    ? state.calendar.latest_long_signal_date : state.calendar.latest_signal_date;
   if (!state.signalDate && latestPageDate) {
     setWorkspaceSignalDate(latestPageDate);
     const input = document.querySelector("#signalDateInput");
@@ -2528,16 +2530,19 @@ function renderCalendar() {
   const selected = state.signalDate || state.payload?.signal_date || state.calendar.latest_signal_date || "";
   const currentMonth = state.calendarMonth || selected.slice(0, 7);
   if (monthLabelEl) monthLabelEl.textContent = monthLabel(currentMonth);
+  const exactLongDate = state.activePage === "long" && state.longVariant === "value_kdj";
   const monthDays = (state.calendar.days || []).filter((day) => day.date.startsWith(currentMonth));
   const firstDay = monthDays[0]?.date || `${currentMonth}-01`;
   const leadingBlanks = new Date(`${firstDay}T00:00:00`).getDay();
   const blanks = Array.from({ length: leadingBlanks }, () => `<span class="calendar-empty"></span>`).join("");
   wrap.innerHTML = blanks + monthDays.map((day) => {
     const active = day.date === selected || (!state.signalDate && day.date === state.payload?.signal_date);
-    const status = state.activePage === "chan" && day.is_open
+    const status = exactLongDate && day.is_open ? (state.longPayload?.signal_date === day.date ? "ready" : "open_missing_data")
+      : state.activePage === "chan" && day.is_open
       ? (day.has_chan_model_strategy || day.has_chan_model_strategy_snapshot ? "ready" : "open_missing_data")
       : day.status;
-    const label = state.activePage === "chan" && day.is_open
+    const label = exactLongDate && day.is_open ? "查询当日筛选结果"
+      : state.activePage === "chan" && day.is_open
       ? (day.has_chan_model_strategy || day.has_chan_model_strategy_snapshot ? "缠论已生成" : "缠论无候选")
       : day.label;
     return `
@@ -2546,7 +2551,7 @@ function renderCalendar() {
         data-date="${day.date}"
         type="button"
         ${day.disabled ? "disabled" : ""}
-        title="${day.date} · ${label}${day.effective_signal_date && day.effective_signal_date !== day.date ? ` · 实际使用 ${day.effective_signal_date}` : ""}"
+        title="${day.date} · ${label}${!exactLongDate && day.effective_signal_date && day.effective_signal_date !== day.date ? ` · 实际使用 ${day.effective_signal_date}` : ""}"
       >
         <span>${day.date.slice(5)}</span>
       </button>
@@ -2554,6 +2559,7 @@ function renderCalendar() {
   }).join("");
   wrap.querySelectorAll("button[data-date]:not(:disabled)").forEach((button) => {
     button.addEventListener("click", async () => {
+      state.userSelectedSignalDate = true;
       setWorkspaceSignalDate(applySelectableSignalDate(button.dataset.date));
       state.calendarOpen = false;
       state.selectedSymbol = null;
@@ -2588,6 +2594,14 @@ function renderDateStatus() {
   const day = calendarDay(selected);
   control.classList.remove("date-ready", "date-missing", "date-closed");
   input.classList.remove("date-ready", "date-missing", "date-closed");
+  if (state.activePage === "long" && state.longVariant === "value_kdj") {
+    const published = selected && state.longPayload?.signal_date === selected;
+    const style = published ? "date-ready" : day?.disabled ? "date-closed" : "date-missing";
+    control.classList.add(style);
+    input.classList.add(style);
+    statusEl.textContent = published ? `${selected} 已发布筛选结果` : "按所选交易日查询筛选结果";
+    return;
+  }
   if (!day) {
     statusEl.textContent = state.activePage === "long"
       ? (selected ? `${selected} 长线股票池可按最近可用截面生成` : "选择长线股票池日期")
@@ -3535,8 +3549,10 @@ function renderPageShell() {
 
 function syncLongStrategyPanels() {
   const bloodChipActive = state.longVariant === "blood_chip";
+  const valueKdjActive = state.longVariant === "value_kdj";
+  document.querySelector("#valueKdjLongContent")?.classList.toggle("hidden", !valueKdjActive);
   document.querySelectorAll("[data-long-default-panel]").forEach((panel) => {
-    panel.classList.toggle("hidden", bloodChipActive);
+    panel.classList.toggle("hidden", bloodChipActive || valueKdjActive);
   });
   document.querySelector("#bloodChipLongContent")?.classList.toggle("hidden", !bloodChipActive);
   document.querySelectorAll(".long-variant-button").forEach((button) => {
@@ -3557,6 +3573,13 @@ function renderLongOverview() {
   const summaryName = document.querySelector("#longSummaryName");
   const pageTitle = document.querySelector("#longPageTitle");
   const pageSubtitle = document.querySelector("#longPageSubtitle");
+  if (state.longVariant === "value_kdj") {
+    if (pageTitle) pageTitle.textContent = "长线 · 低估抗跌 · 同行改善";
+    if (pageSubtitle) pageSubtitle.textContent = "每日收盘筛选，次日开盘核对首仓条件";
+    if (summaryLabel) summaryLabel.textContent = "持有期限";
+    if (summaryName) summaryName.textContent = "自观察日起最多 252 个交易日";
+    return;
+  }
   if (state.longVariant === "blood_chip") {
     if (pageTitle) pageTitle.textContent = "中长线 · 带血筹修复";
     if (pageSubtitle) pageSubtitle.textContent = "卖盘衰竭后首仓 20%，通过 5 日与 10 日生存确认后递增至 50% 与 100%";
@@ -3588,7 +3611,7 @@ function renderLongOverview() {
 function renderLongStrategies() {
   const body = document.querySelector("#longStrategyRows");
   if (!body) return;
-  if (state.longVariant === "blood_chip") return;
+  if (["blood_chip", "value_kdj"].includes(state.longVariant)) return;
   const strategy = currentLongStrategy();
   const head = document.querySelector(".long-table thead");
   if (head) {
@@ -3786,12 +3809,59 @@ function longSignalClass(kind, value) {
   return "";
 }
 
+function renderValueKdjPlan() {
+  const meta = document.querySelector("#valueKdjMeta");
+  const rows = document.querySelector("#valueKdjRows");
+  const entries = document.querySelector("#valueKdjEntryRows");
+  const entryMeta = document.querySelector("#valueKdjEntryMeta");
+  entries.replaceChildren();
+  entryMeta.textContent = "";
+  const payload = state.longPayload;
+  renderDateStatus();
+  renderCalendar();
+  rows.replaceChildren();
+  if (state.longLoading || state.longError || payload?.variant !== "value_kdj") {
+    meta.textContent = state.longLoading ? "正在读取当日筛选结果…" : state.longError || "等待加载";
+    return;
+  }
+  const follow = payload.entry_tracking;
+  entryMeta.textContent = follow?.execution_date
+    ? `${follow.execution_date} · ${follow.phase === "open" ? "开盘后核验" : "盘后复核"} · ${follow.status}`
+    : follow?.status || "暂无核验记录";
+  for (const item of follow?.rows || []) {
+    const tr = entries.insertRow();
+    const cells = [`${item.name}（${item.ts_code}）`, item.status === "待核实" ? "待核实" : item.triggered ? "已触发" : "未触发",
+      item.open?.toFixed(2) ?? "—", item.gap_pct == null ? "—" : `${item.gap_pct.toFixed(2)}%`,
+      item.shares ? `${item.shares} 股` : "—", item.reason];
+    for (const value of cells) tr.insertCell().textContent = value;
+  }
+  const breadth = payload.market_count ? ` · 下跌 ${payload.decliners}/${payload.market_count} 只` : "";
+  meta.textContent = `${payload.signal_date} · ${payload.candidates.length} 只 · ${payload.reason} · 沪深 300 近 20 日 ${(payload.market_return20 * 100).toFixed(2)}%${breadth}`;
+  for (const item of payload.candidates) {
+    const row = rows.insertRow();
+    const cells = [
+      `${item.name}（${item.ts_code}）`,
+      `${(item.stock_return20 * 100).toFixed(2)}%`,
+      `${item.k.toFixed(1)} / ${item.j.toFixed(1)}`,
+      `${item.pe_pct.toFixed(1)}% / ${item.pr_pct.toFixed(1)}%`,
+      `${item.industry} · ${item.quarter} · ${item.peer_n} 家 · ${item.improved} 项改善`,
+      `${item.margin_change_pp.toFixed(2)} 个百分点`,
+      `${item.cash_change_pp.toFixed(2)} 个百分点`,
+    ];
+    for (const value of cells) row.insertCell().textContent = value;
+  }
+}
+
 function renderLongStockPool() {
   const body = document.querySelector("#longStockRows");
   const meta = document.querySelector("#longPoolMeta");
   const counts = document.querySelector("#longStateCounts");
   if (!body || !meta || !counts) return;
   syncLongStrategyPanels();
+  if (state.longVariant === "value_kdj") {
+    renderValueKdjPlan();
+    return;
+  }
   if (state.longVariant === "blood_chip") {
     renderBloodChipLongPlan();
     return;
@@ -4921,8 +4991,13 @@ document.querySelector("#cbRefreshButton")?.addEventListener("click", async () =
 document.querySelectorAll(".long-variant-button").forEach((button) => {
   button.addEventListener("click", () => {
     state.longVariant = button.dataset.longVariant || "tea";
+    if (state.longVariant === "value_kdj" && !state.userSelectedSignalDate && state.calendar?.latest_long_signal_date) {
+      setWorkspaceSignalDate(state.calendar.latest_long_signal_date);
+    }
     invalidateWorkspaceRequest("long");
     state.longPayload = null;
+    renderDateStatus();
+    renderCalendar();
     renderLongOverview();
     renderLongStrategies();
     renderLongStockPool();

@@ -69,7 +69,7 @@ class FastInner:
         self.library = ctypes.CDLL(str(library))
         self.function = self.library.equity_replay
         ptr = ctypes.POINTER(ctypes.c_double)
-        self.function.argtypes = [ptr, ptr, ptr, ptr, ptr, ctypes.POINTER(ctypes.c_int), *([ctypes.c_int]*13),
+        self.function.argtypes = [ptr, ptr, ptr, ptr, ptr, ctypes.POINTER(ctypes.c_int), *([ctypes.c_int]*14),
                                   *([ctypes.c_double]*4), ptr, ptr]
         self.function.restype = ctypes.c_int
         self.pointers = [a.ctypes.data_as(ptr) for a in (self.data, self.close, self.forecast,self.evidence,self.soft)]
@@ -78,16 +78,25 @@ class FastInner:
 
     def run(self, start, count, policy, variant, fee, margin, capital, trace=False,
             risk_overlay="none", principal_floor=0., reentry_rule="none", regime_mode="none",
-            evidence_model=0, soft_exit=0):
+            evidence_model=0, soft_exit=0, max_lots=1, model_fee=None):
+        if max_lots not in (1, 2):
+            raise ValueError("max_lots must be 1 or 2")
+        if max_lots > 1 and (variant not in ("control", "loss_exit", "mean5")
+                            or soft_exit not in (0,3,4,8) or risk_overlay != "none"
+                            or reentry_rule != "none" or regime_mode != "none"):
+            raise ValueError("Two-lot support is limited to the audited fixed-horizon/mean exit rules")
+        model_fee = fee if model_fee is None else model_fee
+        if model_fee not in (.0003, .0006):
+            raise ValueError("Explicit frozen model_fee (3 or 6 bps) required")
         i = self.index[start] if isinstance(start, str) else start
         out = np.zeros(9, dtype=np.float64)
         daily = np.zeros((count, 10), dtype=np.float64) if trace else None
         status = self.function(*self.pointers, self.calendar_ptr, len(self.codes), len(self.dates),
-            i, count, POLICIES.index(policy), VARIANTS.index(variant), 0 if fee == .0003 else 1,
+            i, count, POLICIES.index(policy), VARIANTS.index(variant), 0 if model_fee == .0003 else 1,
             ("none", "entry5", "stop5", "fuse20", "combined").index(risk_overlay),
             ("none", "cooldown5", "reset").index(reentry_rule),
             ("none", "entry", "exit", "both").index(regime_mode),
-            evidence_model,soft_exit,len(self.evidence_names),
+            evidence_model,soft_exit,len(self.evidence_names),max_lots,
             capital, fee, margin, principal_floor, out.ctypes.data_as(self.ptr),
             daily.ctypes.data_as(self.ptr) if trace else None)
         if status:

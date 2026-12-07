@@ -55,6 +55,10 @@ from quant.application.left_side_ranking import (
     DEFAULT_LEFT_SIDE_RANKING_CONFIG,
     load_left_side_ranking_candidates,
 )
+from quant.application.long_entry_tracking import tracked as tracked_first_entry
+from quant.application.value_kdj_long_plan import (
+    FOLDER as VALUE_KDJ_LONG_FOLDER, publish as publish_value_kdj, read as read_value_kdj,
+)
 from quant.application.blood_chip_long_plan import (
     BLOOD_CHIP_LONG_SCHEMA_VERSION,
     build_blood_chip_daily_iteration,
@@ -114,12 +118,14 @@ from quant.infrastructure.workspace_snapshots import (
 )
 from quant.infrastructure.publication import (
     ContextThreadPoolExecutor as ThreadPoolExecutor,
+    PublicationError,
     PublicationStore,
     assert_publication_writable,
     current_publication,
     publication_context,
     publication_path,
     publication_sql_key,
+    publication_write_path,
 )
 from quant.routine.b1_daily_plan import DAILY_PLAN_PATH, FEATURE_PATH, build_daily_plan, write_daily_plan
 from quant.routine.cache_retention import run_cache_cleanup
@@ -1150,20 +1156,114 @@ def _load_project_env() -> None:
             os.environ[key] = value
 
 
+def _transition_input_paths() -> tuple[Path, Path]:
+    directory = WEB_WORKSPACE_SNAPSHOT_DIR / "transition_daily_inputs"
+    return directory / "inputs.json", directory / "history.parquet"
+
+
+def _write_transition_inputs(summary, history, market, calendar, signal_date, trade_date) -> None:
+    from quant.application.workspaces.transition import clean, iso
+
+    metadata, bars = map(publication_write_path, _transition_input_paths())
+    atomic_write_parquet(history, bars, index=False)
+    atomic_write_json(clean({
+        "schema_version": 1,
+        "signal_date": signal_date,
+        "trade_date": trade_date,
+        "calendar": [iso(session) for session in calendar],
+        "summary": summary,
+        "market": market,
+    }), metadata)
+
+
+def _read_transition_inputs(signal_date: str | None = None) -> dict[str, Any]:
+    metadata, bars = map(publication_path, _transition_input_paths())
+    try:
+        inputs = json.loads(metadata.read_text(encoding="utf-8"))
+        if (
+            inputs.get("schema_version") != 1
+            or (signal_date is not None and inputs["signal_date"] != signal_date)
+            or not bars.is_file()
+        ):
+            raise ValueError("invalid transition inputs")
+        calendar = pd.DatetimeIndex(pd.to_datetime(inputs["calendar"]))
+        position = calendar.get_loc(pd.Timestamp(inputs["signal_date"]))
+        if not calendar.is_monotonic_increasing or not calendar.is_unique or (
+            calendar[position + 1] != pd.Timestamp(inputs["trade_date"])
+        ):
+            raise ValueError("invalid transition sessions")
+        inputs["calendar"] = calendar
+        return inputs
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError) as exc:
+        raise PublicationError("多状态右侧缺少同版本的计划输入，请先刷新该工作区") from exc
+
+
+def _published_transition_plan_date(view) -> str:
+    try:
+        state = json.loads((view.directory / view.generation / "state.json").read_text(encoding="utf-8"))
+        target = canonical_snapshot_date(state["audit"]["target_trade_date"])
+        return date.fromisoformat(target).isoformat()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise PublicationError("多状态右侧无法核对发布交易日") from exc
+
+
+def _transition_plan_from_inputs(strategy: str, account: dict, inputs: dict) -> dict[str, Any]:
+    from quant.application.workspaces.transition import build_plan
+
+    symbols = [position["symbol"] for position in account["positions"]]
+    columns = ["symbol", "date", "close", "continuous_close", "factor"]
+    bars = publication_path(_transition_input_paths()[1])
+    history = (
+        pd.read_parquet(bars, columns=columns, filters=[("symbol", "in", symbols)])
+        if symbols else pd.DataFrame(columns=columns)
+    )
+    return build_plan(
+        strategy, account, inputs["summary"], history, inputs["market"],
+        inputs["calendar"], inputs["signal_date"], inputs["trade_date"],
+    )
+
+
 def get_transition_daily_strategy(strategy: str = "return", refresh: bool = False) -> dict[str, Any]:
-    from quant.application.workspaces.transition import workspace
+    from quant.application.workspaces.transition import get_account, workspace
+
     view = current_publication()
+    if view and view.generation and not view.writable:
+        signal_date = _published_transition_plan_date(view)
+        params = _workspace_params_key({"strategy": strategy})
+        # Workspace files are keyed by signal date, not the next execution date.
+        path = _workspace_snapshot_file_path("transition_daily_plan", params, signal_date)
+        try:
+            plan = json.loads(path.read_text(encoding="utf-8"))
+            if (plan.get("signal_date") != signal_date or plan.get("strategy") != strategy
+                    or plan.get("status") not in {"ready", "needs_account"}):
+                raise ValueError("invalid transition plan")
+        except (OSError, ValueError, AttributeError) as exc:
+            raise PublicationError("多状态右侧缺少当日已发布计划，请先刷新该工作区") from exc
+        account = get_account(PROJECT_ROOT, strategy)
+        if plan.get("account") == account:
+            return plan
+        return _transition_plan_from_inputs(strategy, account, _read_transition_inputs(signal_date))
+
+    if view and view.generation and view.writable and not refresh:
+        inputs = _read_transition_inputs()
+        return _transition_plan_from_inputs(strategy, get_account(PROJECT_ROOT, strategy), inputs)
+
     return workspace(
         PROJECT_ROOT,
         strategy,
         refresh,
         publication_generation=getattr(view, "generation", None),
+        publish_inputs=_write_transition_inputs if refresh and view and view.writable else None,
     )
 
 
 def save_transition_account(strategy: str, body: dict[str, Any]) -> dict[str, Any]:
     from quant.application.workspaces.transition import save_account, verified_calendar
-    calendar, _, _ = verified_calendar(PROJECT_ROOT)
+    view = current_publication()
+    if view and view.generation and not view.writable:
+        calendar = _read_transition_inputs(_published_transition_plan_date(view))["calendar"]
+    else:
+        calendar, _, _ = verified_calendar(PROJECT_ROOT)
     return save_account(PROJECT_ROOT, strategy, body, calendar)
 
 
@@ -3281,6 +3381,12 @@ def get_long_stock_pool(
     signal_date: str | None = None,
     refresh: bool = False,
 ) -> dict[str, Any]:
+    if variant == "value_kdj":
+        result = read_value_kdj(publication_path(PROJECT_ROOT / "data" / VALUE_KDJ_LONG_FOLDER), signal_date)
+        result["entry_tracking"] = tracked_first_entry(
+            PROJECT_ROOT, variant, result["signal_date"], result["candidates"],
+        )
+        return result
     variant_key = variant if variant in LONG_VARIANTS else next(
         (key for key, value in LONG_VARIANTS.items() if value == variant),
         variant,
@@ -3374,7 +3480,7 @@ def _write_blood_chip_long_snapshot(payload: dict[str, Any]) -> Path:
     return atomic_write_json(stored, target)
 
 
-def _resolve_blood_chip_signal_date(signal_date: str | None) -> str:
+def _resolve_long_signal_date(signal_date: str | None) -> str:
     if signal_date:
         return pd.Timestamp(signal_date).normalize().date().isoformat()
     local_date = _local_market_trade_date()
@@ -3393,7 +3499,7 @@ def _resolve_blood_chip_signal_date(signal_date: str | None) -> str:
 
 
 def _build_blood_chip_long_plan_live(signal_date: str | None = None) -> dict[str, Any]:
-    requested_date = _resolve_blood_chip_signal_date(signal_date)
+    requested_date = _resolve_long_signal_date(signal_date)
     requested_ts = pd.Timestamp(requested_date)
     start_date = (requested_ts - pd.Timedelta(days=620)).strftime("%Y%m%d")
     requested_end = requested_ts.strftime("%Y%m%d")
@@ -9329,7 +9435,7 @@ def _refresh_long_workspace(
     variants: list[str],
     signal_date: str | None,
 ) -> dict[str, Any]:
-    """Refresh both long-horizon sub-strategies under one progress step."""
+    """Refresh all long-horizon sub-strategies under one progress step."""
 
     variant_results = _refresh_long_stock_pool_variants(variants, signal_date)
     blood_chip = get_blood_chip_long_plan(signal_date=signal_date, refresh=True)
@@ -9338,8 +9444,10 @@ def _refresh_long_workspace(
             "带血筹结果日期未更新到最新交易日: "
             f"expected={signal_date} actual={blood_chip.get('signal_date')}"
         )
+    value_kdj = publish_value_kdj(PROJECT_ROOT, _resolve_long_signal_date(signal_date))
     return {
         "variants": variant_results,
+        "value_kdj": {"signal_date": value_kdj["signal_date"], "candidates": len(value_kdj["candidates"])},
         "blood_chip": {
             "signal_date": blood_chip.get("signal_date"),
             "candidates": len(blood_chip.get("candidates") or []),
@@ -9458,7 +9566,7 @@ def _resume_tail_refresh_from_cached_selector(scope: str, resume_status: dict[st
             lambda: get_chan_model_strategy_plan(20, True, signal_date),
             "缠论模型策略候选生成失败",
         ),
-        ("long_stock_pool", lambda: _refresh_long_workspace(long_variants, signal_date), "长线策略与带血筹计划生成失败"),
+        ("long_stock_pool", lambda: _refresh_long_workspace(long_variants, signal_date), "长线子策略计划生成失败"),
         (
             "convertible_bond_plan",
             lambda: get_convertible_bond_grid_plan(
@@ -10518,13 +10626,13 @@ def _run_latest_refresh_job_in_generation(
             elif refresh_scope == "long":
                 _build_tea_master_stock_pool_cached.cache_clear()
                 _build_long_stock_pool_cached.cache_clear()
-                _set_refresh_progress(step_key="long_stock_pool", message="正在计算长线策略与带血筹每日计划", percent=92)
+                _set_refresh_progress(step_key="long_stock_pool", message="正在计算长线子策略每日计划", percent=92)
                 long_workspace = _refresh_long_workspace(["tea", "tea_safe", "v44"], signal_date)
                 results["long_stock_pool"] = {"status": "success", **long_workspace}
                 _set_refresh_progress(
                     step_key="long_stock_pool",
                     step_status="success",
-                    message="长线策略与带血筹每日计划生成完成",
+                    message="长线子策略每日计划生成完成",
                     percent=98,
                     complete_previous=False,
                 )
@@ -11251,7 +11359,7 @@ def _run_latest_refresh_job_in_generation(
                     ), composed, "refresh_long_stock_pool_variants", _refresh_long_workspace, long_variants, signal_date,
                 ): (
                     "long_stock_pool",
-                    "长线策略与带血筹计划生成失败",
+                    "长线子策略计划生成失败",
                 ),
             }
             futures.update(early_workspace_futures)

@@ -129,7 +129,7 @@ def predict(panel, features):
     return pd.concat(outputs, ignore_index=True)
 
 
-def simulate(groups, score, threshold, allocation, side, cadence, friction, margin_rate=0.15, capital=CAPITAL, enforce_margin=False, lot_cap=2, risk_filter=None, atomic=False, position_filter=None, policy_selector=None, state_policy_selector=None):
+def simulate(groups, score, threshold, allocation, side, cadence, friction, margin_rate=0.15, capital=CAPITAL, enforce_margin=False, lot_cap=2, risk_filter=None, atomic=False, position_filter=None, policy_selector=None, state_policy_selector=None, position_sizer=None):
     if policy_selector is not None and state_policy_selector is not None:
         raise ValueError("Use either policy_selector or state_policy_selector")
     positions = {}
@@ -177,6 +177,10 @@ def simulate(groups, score, threshold, allocation, side, cadence, friction, marg
         if risk_filter is not None:
             desired = {code: (lots, row) for code, (lots, row) in desired.items()
                        if lots < 0 or not getattr(row, risk_filter)}
+        if position_sizer is not None:
+            desired = {code: (position_sizer(row, lots, equity, margin_rate), row)
+                       for code, (lots, row) in desired.items()}
+            desired = {code: (lots, row) for code, (lots, row) in desired.items() if lots}
         if position_filter is not None:
             desired = {code: (lots, row) for code, (lots, row) in desired.items()
                        if position_filter(row, lots, equity, margin_rate)}

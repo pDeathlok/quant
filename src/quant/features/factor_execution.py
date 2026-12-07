@@ -70,6 +70,12 @@ _BASE_CALCULATORS: dict[str, dict[str, Any]] = {
         "executor": "processes", "default_workers": 4, "max_workers": 8,
         "max_pending_multiplier": 2, "materialization": "on_demand", "routine_node": "",
     },
+    "price_volume_candidates": {
+        "entrypoint": "quant.features.price_volume_candidates.calculate_price_volume_candidates",
+        "dependencies": (), "factor_dependencies": (), "partition_axis": "symbol",
+        "executor": "serial", "default_workers": 1, "max_workers": 1,
+        "max_pending_multiplier": 1, "materialization": "on_demand", "routine_node": "",
+    },
     "right_side_rule": {
         "entrypoint": "quant.research.right_side_unified_features.compute_right_side_rule_features",
         "dependencies": ("project_daily",),

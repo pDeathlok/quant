@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import requests
 
 from quant.data.tushare_fetcher import TushareDataFetcher
+from quant.infrastructure.publication import PUBLICATION_BUSY_ERROR, PublicationStore
 from quant.routine.cache_retention import run_cache_cleanup
 from quant.routine.rotating_logs import (
     DEFAULT_WEBAPP_LOG_BACKUP_COUNT,
@@ -38,6 +39,7 @@ DEFAULT_LOG_PATH = PROJECT_ROOT / ".run" / "daily_web_refresh.log"
 DEFAULT_PID_PATH = PROJECT_ROOT / ".run" / "daily_web_refresh.pid"
 DEFAULT_LAUNCHD_LABEL = "com.didi.quant.webapp"
 WEBAPP_REQUIRED_MODULES = ("fastapi", "pandas", "uvicorn", "akquant")
+PUBLICATION_WAIT_TIMEOUT_SECONDS = 2 * 60 * 60
 
 
 @dataclass
@@ -649,8 +651,12 @@ def _run_refresh_workflow_locked(
         }
 
     client = RefreshApiClient(config.base_url, session=session)
+    publications = PublicationStore(config.project_root, ())
     force_restart = config.restart_service
-    if force_restart:
+    if force_restart and publications.writer_is_active():
+        force_restart = False
+        print_fn("[service] 发布锁仍被占用，跳过重启以保护现有任务")
+    elif force_restart:
         try:
             active_status = client.get_status()
         except Exception:
@@ -675,7 +681,20 @@ def _run_refresh_workflow_locked(
 
     attempts = 0
     ordinary_failures = 0
+    publication_wait_started: float | None = None
     deadline = tushare_retry_deadline(decision.trade_date, now_fn())
+
+    def wait_for_publication() -> None:
+        nonlocal publication_wait_started
+        now = monotonic_fn()
+        if publication_wait_started is None:
+            publication_wait_started = now
+            print_fn("[refresh] 等待其他发布任务释放写锁，不占普通错误重试次数")
+        remaining = PUBLICATION_WAIT_TIMEOUT_SECONDS - (now - publication_wait_started)
+        if remaining <= 0:
+            raise TimeoutError("等待 Quant 发布锁超过 2 小时，未提交全量刷新")
+        sleep_fn(min(max(config.poll_seconds, 1.0), remaining))
+
     while True:
         try:
             status = client.get_status()
@@ -695,6 +714,9 @@ def _run_refresh_workflow_locked(
         if status.get("status") in {"running", "queued"} or status.get("job_active"):
             print_fn("[refresh] 检测到已有运行中的刷新任务，转为接管监控")
         else:
+            if publications.writer_is_active():
+                wait_for_publication()
+                continue
             attempts += 1
             print_fn(f"[refresh] 提交刷新，第 {attempts} 次（普通错误最多 {config.max_attempts} 次）")
             status = (
@@ -731,10 +753,15 @@ def _run_refresh_workflow_locked(
             sleep_fn(config.retry_delay_seconds)
             continue
 
+        if terminal.get("error") == PUBLICATION_BUSY_ERROR:
+            wait_for_publication()
+            continue
+        publication_wait_started = None
+        if config.scope == "all" and terminal.get("scope") not in {None, "all"}:
+            print_fn(f"[refresh] 已有单页任务 {terminal['scope']} 已结束，继续提交全量刷新")
+            continue
+
         if terminal.get("status") == "success":
-            if config.scope == "all" and terminal.get("scope") not in {None, "all"}:
-                print_fn(f"[refresh] 已有任务只更新了 {terminal['scope']}，继续提交全量刷新")
-                continue
             actual_date = str(
                 terminal.get("trade_date")
                 or ((terminal.get("result") or {}).get("refresh_data") or {}).get("expected_trade_date")

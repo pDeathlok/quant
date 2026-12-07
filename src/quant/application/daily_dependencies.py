@@ -1189,6 +1189,10 @@ def build_default_daily_dependency_registry(
                 "src/quant/features/factor_registry.py",
                 "configs/strategies/tea_master_long.yaml",
                 "configs/strategies/long_dividend_quality.yaml",
+                "configs/strategies/value_kdj/cooldown_20241231.csv",
+                "src/quant/application/value_kdj_long_plan.py",
+                "src/quant/features/value_kdj.py",
+                "src/quant/data/factors/technical.py",
             ),
             outputs=("data/features/long/latest.parquet", "data/features/long/latest.json"),
             result_aliases=("long_stock_pool",), ui_step="long_stock_pool", ui_order=80,
@@ -1906,16 +1910,19 @@ def build_default_daily_dependency_registry(
         DependencyNode(
             "product.long_pools", Layer.PRODUCT, "webapp.services.long",
             Lifecycle.PRODUCTION, Cadence.TRADE_DAILY,
-            (_edge("feature.long_snapshot"),),
+            (_edge("feature.long_snapshot"), _edge("data.market_daily"), _edge("data.daily_basic"),
+             _edge("data.csi300_daily"), _edge("data.stock_basic"), _edge("data.financial_pit")),
             _exact(
                 *(EvidenceSpec(
                     "result_variant", "long_stock_pool.variants", "signal_date",
                     predicate_field="variant", expected_value=variant,
                 ) for variant in ("tea", "tea_safe", "v44")),
                 _result("long_stock_pool.blood_chip", "signal_date"),
+                _result("long_stock_pool.value_kdj", "signal_date"),
             ), _daily_incremental(),
             "refresh_long_stock_pool_variants", result_aliases=("long_stock_pool",),
-            publication_outputs=("data/long_stock_pool_snapshots", "data/blood_chip_long_snapshots"),
+            publication_outputs=("data/long_stock_pool_snapshots", "data/blood_chip_long_snapshots",
+                                 "data/value_kdj_long_snapshots"),
             contract_sources=(
                 "configs/strategies/tea_master_long.yaml",
                 "configs/strategies/long_dividend_quality.yaml",

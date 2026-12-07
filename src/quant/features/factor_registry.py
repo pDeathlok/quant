@@ -27,6 +27,10 @@ from quant.features.market_breadth import (
     MARKET_BREADTH_RESEARCH_FEATURE_COLUMNS,
 )
 from quant.features.long_external_factors import LONG_EXTERNAL_FACTOR_COLUMNS
+from quant.features.price_volume_candidates import (
+    PRICE_VOLUME_CANDIDATE_COLUMNS,
+    PRICE_VOLUME_CANDIDATE_VERSION,
+)
 from quant.features.project_factor_layer import PROJECT_FACTOR_SCHEMA_VERSION
 from quant.features.right_side_factor_contract import (
     RIGHT_SIDE_SHADOW_IDENTITY_COLUMNS,
@@ -536,6 +540,7 @@ _LAYER_CALCULATOR = {
     "candlestick_context_research": "candlestick_context_research",
     "project_daily": "project_daily",
     "project_daily_candidate": "project_daily_candidate",
+    "price_volume_candidates": "price_volume_candidates",
     "right_side_rule": "right_side_rule",
     "right_side_identity": "right_side_identity",
     "left_side_rule": "left_side_rule",
@@ -553,6 +558,7 @@ _CALCULATION_OWNER = {
     "candlestick_context_research": "factor_core_research",
     "project_daily": "factor_core",
     "project_daily_candidate": "factor_core_research",
+    "price_volume_candidates": "factor_core_research",
     "right_side_rule": "rule_feature_engine",
     "right_side_identity": "signal_identity_engine",
     "left_side_rule": "rule_feature_engine",
@@ -1030,6 +1036,31 @@ def build_factor_registry() -> tuple[FactorDefinition, ...]:
             )
         )
         existing.add(name)
+    for name in PRICE_VOLUME_CANDIDATE_COLUMNS:
+        family, source = (
+            ("volume_liquidity", "tushare_daily_basic")
+            if name.startswith("turnover_rate")
+            else _daily_family(name)
+        )
+        if name == "overnight_return_mean_20d":
+            family = "momentum_timing"
+        definitions.append(
+            FactorDefinition(
+                name=name,
+                family=family,
+                frequency="daily",
+                source=source,
+                point_in_time=True,
+                consumers=(),
+                role="research_feature",
+                canonical_name=name,
+                layer="price_volume_candidates",
+                calculation_entrypoint=(
+                    "quant.features.price_volume_candidates.calculate_price_volume_candidates"
+                ),
+                calculation_version=PRICE_VOLUME_CANDIDATE_VERSION,
+            )
+        )
     for name in _EXTRA_WEEKLY_LONG_FACTORS:
         if name in existing:
             continue

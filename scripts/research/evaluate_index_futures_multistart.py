@@ -82,7 +82,7 @@ def summarize_policy(windows, cutoff):
 
 
 def select_policy(scores, current, mode, *, initial=False, rows=None, positions=None,
-                  equity=CAPITAL, fee=.0003, margin=.15):
+                  equity=CAPITAL, fee=.0003, margin=.15, max_lots=1, estimated_cost=None):
     base = scores["base"]
     detail = dict(proposed=current, candidate_score=np.nan, incumbent_score=np.nan,
                   score_improvement=np.nan, estimated_switch_cost=np.nan,
@@ -119,7 +119,8 @@ def select_policy(scores, current, mode, *, initial=False, rows=None, positions=
         return current, "worse_dd90_than_incumbent", detail
     if mode == "multi_funded" and candidate["block"] > incumbent["block"]+1e-12:
         return current, "worse_execution_than_incumbent", detail
-    cost = switch_cost(rows, positions, equity, fee, margin)
+    cost = (switch_cost(rows, positions, equity, fee, margin, max_lots=max_lots)
+            if estimated_cost is None else estimated_cost)
     if cost is None:
         return current, "no_currently_affordable_contract", detail
     edge = 61*(candidate["daily_pnl"]-incumbent["daily_pnl"])

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 from datetime import date
 from pathlib import Path
 
@@ -201,6 +202,57 @@ def test_run_refresh_workflow_retries_after_failed_status(tmp_path: Path) -> Non
     assert result["failed_count"] == 11
     assert result["cache_cleanup"]["reclaimed_bytes"] == 123
     assert any("自动重试" in line for line in logs)
+
+
+@pytest.mark.parametrize("already_locked", [True, False])
+def test_publication_contention_preserves_retry_budget_and_existing_writer(
+    tmp_path: Path, monkeypatch, already_locked: bool
+) -> None:
+    config = runner.RefreshRunnerConfig(
+        project_root=tmp_path,
+        env_path=tmp_path / "absent.env",
+        restart_service=already_locked,
+        max_attempts=1,
+    )
+    store = runner.PublicationStore(tmp_path, ())
+    store.directory.mkdir(parents=True)
+    restarts = []
+    monkeypatch.setattr(
+        runner, "ensure_local_service", lambda **kwargs: restarts.append(kwargs["force_restart"])
+    )
+    responses = [FakeResponse({"status": "idle"})]
+    if not already_locked:
+        responses.extend([
+            FakeResponse({"status": "queued"}),
+            FakeResponse({"status": "failed", "error": runner.PUBLICATION_BUSY_ERROR}),
+        ])
+    responses.extend([
+        FakeResponse({"status": "idle"}),
+        FakeResponse({"status": "queued"}),
+        FakeResponse({"status": "success", "scope": "all", "trade_date": "20261202"}),
+    ])
+    session = FakeSession(responses)
+    with store.writer_lock_path.open("a+") as lock:
+        if already_locked:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        sleeps = []
+
+        def release_after_wait(seconds):
+            sleeps.append(seconds)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+        result = runner.run_refresh_workflow(
+            config,
+            target_date=date(2026, 12, 2),
+            session=session,
+            fetcher_factory=lambda: FakeFetcher([{"cal_date": "20261202", "is_open": 1}]),
+            sleep_fn=release_after_wait,
+        )
+
+    assert result["status"] == "success"
+    assert result["attempts"] == (1 if already_locked else 2)
+    assert restarts == [False]
+    assert sleeps == [config.poll_seconds]
 
 
 def test_failed_count_includes_failed_step_when_data_refresh_has_zero_failures() -> None:

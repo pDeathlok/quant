@@ -188,6 +188,48 @@ def test_active_candidate_sidecar_unions_all_consumers_without_duplicate_work() 
     assert coverage["unexplained_missing_candidate_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("earlier_name", "target_name", "outcome"),
+    [
+        ("*ST", "Normal", "eligible"),
+        ("Normal", "*ST", "excluded"),
+        ("Normal", None, "missing"),
+        ("Normal", "300237.SZ", "missing"),
+    ],
+)
+def test_live_candidate_uses_name_on_target_date(
+    monkeypatch: pytest.MonkeyPatch,
+    earlier_name: str,
+    target_name: str | None,
+    outcome: str,
+) -> None:
+    symbol = "300237.SZ"
+    target = pd.Timestamp("2026-11-20")
+    dates = pd.date_range(end=target, periods=140, freq="B")
+    daily = pd.DataFrame({
+        "trade_date": [*dates.strftime("%Y%m%d"), "20261123"],
+        "name": [earlier_name] * (len(dates) - 1) + [target_name, earlier_name],
+    })
+    monkeypatch.setattr(b1_refresh, "attach_daily_base_factors", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        b1_refresh,
+        "calculate_project_market_factors",
+        lambda frame, **kw: pd.DataFrame({"factor_schema_version": "test"}, index=frame.index),
+    )
+
+    row, error, exclusion = b1_refresh._process_active_candidate_frame((symbol, daily, target))
+
+    if outcome == "eligible":
+        assert error is None and exclusion is None
+        assert row[["date", "name"]].to_dict("records") == [{"date": target, "name": target_name}]
+    elif outcome == "excluded":
+        assert row is None and error is None
+        assert exclusion == f"{symbol}: target signal belongs to ST/delisting stock"
+    else:
+        assert row is None and exclusion is None
+        assert error == f"{symbol}: missing stock name for 2026-11-20"
+
+
 def test_active_candidate_coverage_allows_policy_exclusion_but_not_silent_miss() -> None:
     stats = {
         "union_candidate_count": 3,

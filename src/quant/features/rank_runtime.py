@@ -50,6 +50,9 @@ def stock_price_features(raw: pd.DataFrame) -> pd.DataFrame:
         extra[f'selector_volatility_{window}d'] = pct.rolling(window).std()
     extra=pd.concat([raw[KEYS],right,left,extra],axis=1)
     extra=extra.loc[:,~extra.columns.duplicated(keep='first')]
+    # Keep flags numeric-convertible when the older core dates have no rule row.
+    flags = extra.select_dtypes(include=["bool"]).columns
+    extra = extra.astype(dict.fromkeys(flags, "boolean"))
     columns=[c for c in extra if c not in core or c in KEYS]
     return core.merge(extra[columns],on=KEYS,how='left',validate='one_to_one')
 

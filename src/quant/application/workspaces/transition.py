@@ -240,12 +240,15 @@ def load_inputs(root,refresh=False,*,publication_generation=None):
  atomic_write_parquet(history,history_path,index=False);atomic_write_json(clean(dict(summary=summaries,market=market,source_date=signal,revision=revision)),summary_path)
  return summaries,history,market,cal,signal,target
 
-def workspace(root,policy='return',refresh=False,*,publication_generation=None):
+def workspace(root,policy='return',refresh=False,*,publication_generation=None,publish_inputs=None):
  account=get_account(root,policy)
  try:
   with _DATA_LOCK:
    summary,history,market,cal,signal,target=load_inputs(root,refresh,publication_generation=publication_generation)
-  return build_plan(policy,account,summary,history,market,cal,signal,target)
+  plan=build_plan(policy,account,summary,history,market,cal,signal,target)
+  if publish_inputs is not None and plan['status'] in {'ready','needs_account'}:
+   publish_inputs(summary,history,market,cal,signal,target)
+  return plan
  except Exception as exc:
   # No historical snapshot or hardcoded research candidate is substituted
   # for a missing current source. Holdings remain intact.

@@ -54,7 +54,15 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
                 state_exit_decider=None, entry_calendar=None, risk_overlay="none", principal_floor=0.,
                 reentry_rule="none", regime_mode="none", market_regime=None, continuation_lookup=None,
                 evidence_model=0, evidence_lookup=None, soft_exit=0, soft_lookup=None,
-                evidence_names=("base","factor","interaction")):
+                evidence_names=("base","factor","interaction"), max_lots=1, model_fee=None):
+    if max_lots not in (1, 2):
+        raise ValueError("max_lots must be 1 or 2")
+    if max_lots > 1 and (state_exit_decider is not None or soft_exit not in (0,3,4,8)
+                        or regime_mode != "none" or risk_overlay != "none"
+                        or reentry_rule != "none" or variant in ("entry_risk", "combined")):
+        raise ValueError("Two-lot support is limited to the audited fixed-horizon/mean exit rules")
+    model_fee = fee if model_fee is None else model_fee
+    entry_lots = 1
     if regime_mode not in REGIME_MODES:
         raise ValueError(regime_mode)
     if exit_decider is not None and state_exit_decider is not None:
@@ -73,6 +81,7 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
     def select(day, positions, equity):
         nonlocal step, opened, current, quarter, entry_equity, confirmations, opened_day, halted
         nonlocal profit_peak, soft_streak, entry_limit
+        nonlocal entry_lots
         step += 1
         rows = by_day[day]
         gate.observe(day, step, positions, rows)
@@ -144,8 +153,8 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
                 if soft_exit in (1,2,7):
                     model="base" if soft_exit==1 else "interaction"
                     forecast=soft_lookup[opened_day,day,row.symbol,model]
-                    assert forecast.direction==lots
-                    bps=round(fee*10000)
+                    assert forecast.direction==np.sign(lots)
+                    bps=round(model_fee*10000)
                     utility=getattr(forecast,f"pred_net_5_{bps}")-.5*getattr(forecast,f"pred_risk_5_{bps}")
                     soft_streak=soft_streak+1 if np.isfinite(utility) and utility<=0 else 0
                     record.update(soft_utility=utility,soft_confirmations=soft_streak)
@@ -154,13 +163,13 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
             if regime_mode in ("exit", "both"):
                 state = market_regime[row.trade_date, row.symbol]
                 forecast = continuation_lookup[opened_day, day, row.symbol]
-                assert forecast.direction == lots
-                net = getattr(forecast, f"pred_net_5_{round(fee*10000)}")
+                assert forecast.direction == np.sign(lots)
+                net = getattr(forecast, f"pred_net_5_{round(model_fee*10000)}")
                 record.update(regime_state=state, regime_continuation=net)
                 if exit_required(state, lots, net):
                     return finish("regime_exit", flat)
             if exit_decider is not None:
-                should_exit, detail = exit_decider(day, opened_day, row, lots)
+                should_exit, detail = exit_decider(day, opened_day, row, int(np.sign(lots)))
                 record.update(detail)
                 if should_exit:
                     return finish(detail.get("exit_action", "learned_exit"), flat)
@@ -203,7 +212,7 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
         if evidence_model:
             before=admitted
             model=evidence_names[evidence_model-1]
-            bps=round(fee*10000)
+            bps=round(model_fee*10000)
             evidence={}
             for c in before:
                 key=(day,c[1],1 if c[2]=="long" else -1,bps,model)
@@ -225,6 +234,12 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
         if not admitted:
             return finish("reentry_block", flat)
         _, symbol, side = admitted[0]
+        direction = 1 if side == "long" else -1
+        # Size at entry only. Dividing equity by quantity is exact for the
+        # existing homogeneous margin/reserve rule, not a scaled PnL replay.
+        entry_lots = max(n for n in range(1, max_lots+1)
+                         if affordable(lookup[symbol], direction, equity/n, fee, margin))
+        record["selected_lots"] = entry_lots
         opened, entry_equity, opened_day = step, equity, day
         profit_peak, soft_streak = 0., 0
         entry_limit=5 if soft_exit==8 else 10 if soft_exit==3 else holding_limit(market_regime[lookup[symbol].trade_date,symbol],1 if side=="long" else -1) if soft_exit in (4,7) else 20
@@ -238,9 +253,13 @@ def risk_replay(groups, opens, closes, fee, margin, capital=CAPITAL,
             record.update(zip(("entry_probability","entry_pred_net","entry_pred_risk"),evidence[symbol]))
         return finish("enter", (f"{side}_{symbol}", .5, 10000, "both", margin_reserve))
 
-    ledger = simulate(groups, "flat", .5, 1, "both", 1, fee, margin_rate=margin,
-                      capital=capital, enforce_margin=True, lot_cap=1, state_policy_selector=select)
-    assert ledger.gross_lots.le(1).all()
+    def size(row, lots, equity, margin_rate):
+        return int(np.sign(lots))*min(abs(lots), entry_lots)
+
+    ledger = simulate(groups, "flat", .5, max_lots, "both", 1, fee, margin_rate=margin,
+                      capital=capital, enforce_margin=True, lot_cap=max_lots, state_policy_selector=select,
+                      position_sizer=size if max_lots>1 else None)
+    assert ledger.gross_lots.le(max_lots).all()
     np.testing.assert_allclose(ledger.equity, capital+ledger.pnl.cumsum(), atol=1e-6, rtol=0)
     return ledger, events, pd.DataFrame(diagnostics)
 

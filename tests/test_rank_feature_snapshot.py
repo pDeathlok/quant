@@ -152,6 +152,24 @@ def test_rank_block_invalidates_on_source_revision_and_checksum_failure(tmp_path
     assert builds == [["000001.SZ"]] * 3
 
 
+def test_shared_rank_includes_boolean_rule_for_pre_2018_history():
+    from quant.routine.rank_feature_runtime import _stock_task
+
+    dates = pd.bdate_range("2017-12-01", "2019-02-01")
+    close = 10 + np.sin(np.arange(len(dates)) / 7)
+    raw = pd.DataFrame({
+        "symbol": "000001.SZ", "ts_code": "000001.SZ", "date": dates,
+        "trade_date": dates.strftime("%Y%m%d"), "close": close, "open": close - .02,
+        "high": close + .1, "low": close - .1, "pre_close": np.r_[close[0], close[:-1]],
+        "pct_chg": .1, "vol": 1000., "volume": 1000., "amount": 10000., "turnover": 1.,
+    })
+    field = "rs_pre_oversold_prev5"
+    shared = _stock_task((raw, dates[-1], None))
+    isolated = _stock_task((raw, dates[-1], [field]))
+    pd.testing.assert_series_equal(shared[field].astype("float32"), isolated[field].astype("float32"))
+    assert shared[field].notna().all()
+
+
 def test_selector_compatibility_matches_old_production_without_changing_rank_inputs():
     from quant.routine.rank_feature_runtime import _stock_task
     from quant.routine.left_side_unified_production import _build_symbol_feature, PROJECT_FACTOR_COLUMNS, LEFT_SIDE_SIGNALS

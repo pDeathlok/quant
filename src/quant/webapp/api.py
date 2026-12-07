@@ -351,6 +351,10 @@ def long_stock_pool(
         if signal_date:
             date.fromisoformat(signal_date)
         return get_long_stock_pool(variant=variant, signal_date=signal_date, refresh=refresh)
+    except FileNotFoundError as exc:
+        if variant == "value_kdj":
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=f"长线股票池数据缺失: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"长线策略参数错误: {exc}") from exc
     except Exception as exc:

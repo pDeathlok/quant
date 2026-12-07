@@ -2774,7 +2774,9 @@ def test_long_workspace_refresh_includes_blood_chip_daily_plan(monkeypatch) -> N
         },
     )
 
+    monkeypatch.setattr(services, "publish_value_kdj", lambda root, day: {"signal_date": day, "candidates": []})
     result = services._refresh_long_workspace(["tea"], "2026-08-07")
+    assert result["value_kdj"] == {"signal_date": "2026-08-07", "candidates": 0}
 
     assert result["variants"][0]["variant"] == "tea"
     assert result["blood_chip"] == {

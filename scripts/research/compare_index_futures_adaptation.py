@@ -155,7 +155,10 @@ def replay(groups, fee, margin, policy="base", schedule=None):
 
 
 def trade_episodes(ledger, opens, fee):
-    """Fast one-lot accounting, independently reconciled to the daily ledger."""
+    """Quantity-aware episode accounting, reconciled to the daily ledger.
+
+    Research entry quantities stay constant until exit (including rolls).
+    """
     active, result = None, []
     last = None
     for row in ledger.itertuples():
@@ -163,7 +166,7 @@ def trade_episodes(ledger, opens, fee):
         code, _, sign = row.positions.partition(":")
         exposure = (code[:2], int(sign)) if code else None
         if active and (active["product"], active["direction"]) != exposure:
-            active["pnl"] -= opens[row.entry_date, active["code"]] * active["multiplier"] * fee
+            active["pnl"] -= abs(active["direction"]) * opens[row.entry_date, active["code"]] * active["multiplier"] * fee
             result.append(dict(active, exit=row.entry_date))
             active = None
         if not code:
@@ -175,14 +178,14 @@ def trade_episodes(ledger, opens, fee):
                           side="long" if direction > 0 else "short", multiplier=multiplier, pnl=0., days=0)
         opening, ending = opens[row.entry_date, code], opens[row.exit_date, code]
         if active["code"] != code:
-            active["pnl"] -= opening * multiplier * fee
+            active["pnl"] -= abs(direction) * opening * multiplier * fee
             if active["code"]:
-                active["pnl"] -= opens[row.entry_date, active["code"]] * multiplier * fee
+                active["pnl"] -= abs(direction) * opens[row.entry_date, active["code"]] * multiplier * fee
         active["pnl"] += direction * (ending-opening) * multiplier
         active["days"] += 1
         active["code"] = code
     if active:
-        active["pnl"] -= opens[last.exit_date, active["code"]] * active["multiplier"] * fee
+        active["pnl"] -= abs(active["direction"]) * opens[last.exit_date, active["code"]] * active["multiplier"] * fee
         result.append(dict(active, exit=last.exit_date))
     trades = pd.DataFrame(result) if result else pd.DataFrame(columns=["entry", "exit", "pnl", "side"])
     assert np.isclose(trades.pnl.sum(), ledger.pnl.sum(), atol=1e-6)
