@@ -248,3 +248,22 @@ def test_incomplete_backfill_cannot_acknowledge_dirty_dates(tmp_path: Path) -> N
     assert pending_backfill_change_dates(report) == ["20181224"]
     with pytest.raises(RuntimeError, match="not complete"):
         acknowledge_backfill_change_dates(["20181224"], report)
+
+
+def test_monthly_audit_reuse_and_historical_revision(tmp_path):
+    date = "20261015"
+    daily, basic = _write_inputs(tmp_path, date, basic_codes=["000001.SZ"])
+    args = dict(daily_root=daily, basic_root=basic)
+    full = audit_historical_inputs([date], date, **args)
+    args["cache_dir"] = tmp_path / "cache"
+    cold = audit_historical_inputs([date], date, **args)
+    warm = audit_historical_inputs([date], date, **args)
+    assert cold["audited_months"] == warm["reused_months"] == 1
+    assert all(warm[k] == v for k, v in full.items() if k != "audited_at")
+    path = basic / f"{date}.parquet"
+    frame = pd.read_parquet(path)
+    frame["trade_date"] = "20261014"
+    frame.to_parquet(path)
+    changed = audit_historical_inputs([date], date, **args)
+    assert changed["reused_months"] == 0
+    assert "wrong_trade_date" in {f["reason"] for f in changed["failures"]}

@@ -290,12 +290,13 @@ def test_initial_changeset_is_injected_into_selected_root_operation(
     }
 
 
-def test_valid_checkpoint_skips_handler(tmp_path: Path) -> None:
+def test_valid_checkpoint_skips_handler(tmp_path: Path, monkeypatch) -> None:
     feature = _node("product.cached", "build_cached", Layer.PRODUCT)
     dependencies = DependencyRegistry((feature,), {"demo": (feature.node_id,)})
     operation = _operation(
         "build_cached",
         (feature.node_id,),
+        cpu_slots=2,
         cache=CachePolicy(
             CacheMode.EXACT_DATE,
             "1",
@@ -323,10 +324,20 @@ def test_valid_checkpoint_skips_handler(tmp_path: Path) -> None:
         operations,
         project_root=tmp_path,
         checkpoint_store=store,
+        budget=ResourceBudget(cpu_slots=2, io_slots=1),
         handlers={"build_cached": build},
     )
     first = executor.execute(target_trade_date="2026-08-31", scope="demo")
-    second = executor.execute(target_trade_date="2026-08-31", scope="demo")
+    # One CPU is held by a concurrent workspace, so the two-slot handler
+    # cannot start. Validation must complete with the remaining CPU and I/O.
+    held = executor.scheduler.try_acquire(ResourceClaim(cpu_slots=1))
+    assert held is not None
+    monkeypatch.setattr(executor.scheduler, "wait_for_release", lambda: pytest.fail("cached operation waited for CPU"))
+    try:
+        second = executor.execute(target_trade_date="2026-08-31", scope="demo")
+    finally:
+        held.close()
+    assert second["operations"]["build_cached"].metrics["checkpoint_probe_seconds"] >= 0
 
     assert first["status"] == second["status"] == "success"
     assert calls == 1

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
+import numpy as np
+import pyarrow
 import pyarrow.parquet as pq
 
 from quant.data.atomic_io import atomic_write_json
@@ -19,6 +21,8 @@ from quant.routine.daily_basic_refresh import (
     list_pending_daily_basic_repairs,
 )
 from quant.routine.paths import PROJECT_ROOT
+from quant.routine.checkpoint_store import canonical_fingerprint, fingerprint_artifact
+from quant.data import daily_basic_valuation
 
 
 DAILY_ROOT = PROJECT_ROOT / "data/raw/daily_partitioned"
@@ -30,6 +34,22 @@ BASIC_START_DATE = "20130104"
 BSE_FIRST_TRADE_DATE = "20211115"
 
 
+def _month_identity(rule_id: str, dates: list[str], inputs: list[Path]) -> str:
+    hashes = [fingerprint_artifact(path) if path.is_file() else None for path in inputs]
+    return canonical_fingerprint([rule_id, dates, hashes])
+
+
+def _cached_month(path: Path, identity: str) -> dict | None:
+    try:
+        record = json.loads(path.read_text())
+        payload = record["result"]
+        if record["checksum"] == canonical_fingerprint([identity, payload]):
+            return payload
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
 def audit_historical_inputs(
     open_dates: Iterable[str],
     target_date: str,
@@ -38,6 +58,7 @@ def audit_historical_inputs(
     basic_root: Path = BASIC_ROOT,
     basic_start_date: str = BASIC_START_DATE,
     stock_basic_history_path: Path = STOCK_BASIC_HISTORY_PATH,
+    cache_dir: Path | None = None,
 ) -> dict:
     expected = {str(date) for date in open_dates if str(date) <= target_date}
     if not expected or target_date not in expected:
@@ -56,8 +77,36 @@ def audit_historical_inputs(
     for date in expected:
         calendar_by_month[date[:6]].add(date)
 
+    if cache_dir is not None:
+        rule_id = canonical_fingerprint([
+            fingerprint_artifact(Path(__file__)), fingerprint_artifact(Path(daily_basic_valuation.__file__)),
+            DAILY_BASIC_FEATURE_COVERAGE, basic_start_date, LEGACY_BJ_IDENTIFIER_END,
+            pd.__version__, np.__version__, pyarrow.__version__,
+            fingerprint_artifact(stock_basic_history_path) if stock_basic_history_path.is_file() else None,
+        ])
+    reused_months = 0
+
     for month, month_dates in sorted(calendar_by_month.items()):
         path = daily_root / f"year_month={month}" / "data.parquet"
+        if cache_dir is not None:
+            dates = sorted(month_dates)
+            inputs = [path, *(basic_root / f"{day}.parquet" for day in dates if day >= basic_start_date)]
+            identity = _month_identity(rule_id, dates, inputs)
+            cached_path = cache_dir / f"{month}.json"
+            cached = _cached_month(cached_path, identity)
+            if cached is not None:
+                checked_daily += cached["daily"]
+                checked_basic += cached["basic"]
+                valuation_verification.extend(cached["valuation"])
+                excluded_bj_dates.update(cached["excluded_dates"])
+                excluded_bj_symbols += cached["excluded_symbols"]
+                excluded_bj_sample.extend(cached["sample"][:10 - len(excluded_bj_sample)])
+                reused_months += 1
+                continue
+            previous_failures = len(failures)
+            valuation_start = len(valuation_verification)
+            initial_exclusions = excluded_bj_symbols
+        month_sample = []
         if not path.is_file():
             failures.extend(
                 {"trade_date": date, "dataset": "daily", "reason": "missing_partition"}
@@ -171,8 +220,8 @@ def audit_historical_inputs(
                     ):
                         excluded_bj_dates.add(date)
                         excluded_bj_symbols += 1
-                        if len(excluded_bj_sample) < 10:
-                            excluded_bj_sample.append({
+                        if len(month_sample) < 10:
+                            month_sample.append({
                                 "trade_date": date,
                                 "ts_code": code,
                                 "first_required_date": max(BSE_FIRST_TRADE_DATE, listed),
@@ -200,19 +249,21 @@ def audit_historical_inputs(
                         "count": len(missing_traded), "symbols": missing_traded,
                         "symbols_sample": missing_traded[:20],
                     })
+            verified_pe = None
             if "pe_ttm" in basic and set(REFERENCE_COLUMNS).issubset(basic.columns):
                 observed = pd.to_numeric(basic["pe_ttm"], errors="coerce").notna()
-                resolved = resolved_feature_mask(basic, "pe_ttm")
+                verified_pe = resolved_feature_mask(basic, "pe_ttm")
                 valuation_verification.append({
                     "trade_date": date,
                     "numeric_nonnull_rows": int(observed.sum()),
-                    "confirmed_loss_rows": int((resolved & ~observed).sum()),
-                    "unresolved_rows": int((~resolved).sum()),
-                    "unresolved_symbols": basic.loc[~resolved, "ts_code"].tolist(),
+                    "confirmed_loss_rows": int((verified_pe & ~observed).sum()),
+                    "unresolved_rows": int((~verified_pe).sum()),
+                    "unresolved_symbols": basic.loc[~verified_pe, "ts_code"].tolist(),
                 })
             for column, threshold in DAILY_BASIC_FEATURE_COVERAGE.items():
                 coverage = (
-                    float(resolved_feature_mask(basic, column).mean())
+                    float((verified_pe if column == "pe_ttm" and verified_pe is not None
+                           else resolved_feature_mask(basic, column)).mean())
                     if column in basic and len(basic) else 0.0
                 )
                 if coverage < threshold:
@@ -220,6 +271,18 @@ def audit_historical_inputs(
                         "trade_date": date, "dataset": "daily_basic", "reason": "feature_coverage",
                         "column": column, "actual": round(coverage, 6), "minimum": threshold,
                     })
+
+        excluded_bj_sample.extend(month_sample[:10 - len(excluded_bj_sample)])
+        if cache_dir is not None and len(failures) == previous_failures:
+            if _month_identity(rule_id, dates, inputs) != identity:
+                raise RuntimeError(f"Historical audit inputs changed during verification: {month}")
+            payload = {
+                "daily": len(dates), "basic": sum(day >= basic_start_date for day in dates),
+                "valuation": valuation_verification[valuation_start:],
+                "excluded_dates": sorted(excluded_bj_dates & month_dates),
+                "excluded_symbols": excluded_bj_symbols - initial_exclusions, "sample": month_sample,
+            }
+            atomic_write_json({"result": payload, "checksum": canonical_fingerprint([identity, payload])}, cached_path)
 
     missing_basic_dates = {
         item.get("trade_date") for item in failures
@@ -246,6 +309,7 @@ def audit_historical_inputs(
         "daily_basic_dates_checked": checked_basic,
         "daily_basic_start_date": basic_start_date,
         "valuation_verification": valuation_verification,
+        **({"reused_months": reused_months, "audited_months": len(calendar_by_month) - reused_months} if cache_dir is not None else {}),
         "failure_count": len(failures),
         "failures": failures,
         "warning_count": len(warnings),
@@ -269,7 +333,8 @@ def audit_with_tushare(target_date: str, *, report_path: Path = REPORT_PATH) -> 
     )
     if calendar is None or calendar.empty or "cal_date" not in calendar:
         raise RuntimeError("Tushare trade calendar unavailable for historical audit")
-    result = audit_historical_inputs(calendar["cal_date"].astype(str), target_date)
+    result = audit_historical_inputs(calendar["cal_date"].astype(str), target_date,
+                                     cache_dir=PROJECT_ROOT / "data/cache/historical_integrity")
     atomic_write_json(result, report_path)
     return result
 

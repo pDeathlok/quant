@@ -170,6 +170,7 @@ class ArtifactRegistry:
         ownership_boundary: bool = False,
         rebuild_cost_seconds: float = 0,
         last_access: float | None = None,
+        only_if_missing: bool = False,
     ) -> None:
         """Declare ownership, optionally separating this subtree from its parent.
 
@@ -196,6 +197,8 @@ class ArtifactRegistry:
             previous = registry["artifacts"].get(key)
             if previous and previous["producer"] != producer:
                 raise ValueError("artifact is already owned by another producer")
+            if previous and only_if_missing:
+                return
             registry["artifacts"][key] = record
             self._save(registry)
 

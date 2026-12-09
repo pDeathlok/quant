@@ -417,7 +417,7 @@ def stock_selector(
     strategies: str | None = None,
     side: str = "all",
     signal_date: str | None = None,
-    include_extended: bool = False,
+    include_extended: bool | None = None,
     refresh: bool = False,
 ) -> dict[str, Any]:
     try:
@@ -430,7 +430,7 @@ def stock_selector(
         payload = get_stock_selector_payload(
             strategies=selected,
             signal_date=signal_date,
-            include_extended=include_extended,
+            include_extended=(not selected if include_extended is None else include_extended),
             use_cache=not refresh,
             side=normalized_side,
         )

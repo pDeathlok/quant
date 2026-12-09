@@ -223,3 +223,66 @@ def test_isolated_vector_worker_uses_parent_worker_limit(monkeypatch):
     assert captured == {"workers": "2", "total": "2"}
     assert results.get_nowait()["ok"] is True
     assert os.environ["SIMILAR_PATTERN_CACHE_WORKERS"] == "20"
+
+
+def test_migrated_publication_recovers_interrupted_pointer_switch(tmp_path, monkeypatch):
+    from quant.infrastructure import publication
+    from quant.infrastructure.artifact_registry import ArtifactRegistry
+
+    store = PublicationStore(tmp_path, ("snapshots",))
+    with store.begin("old") as stage:
+        store.commit(stage, audit())
+    ArtifactRegistry(tmp_path).state_path.unlink()
+    original_write = publication._atomic_json
+
+    def fail_switch(path, payload):
+        if path == store.directory / "current.json":
+            raise OSError("disk unavailable")
+        original_write(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publication, "_atomic_json", fail_switch)
+        with pytest.raises(OSError, match="disk unavailable"):
+            with store.begin("new") as stage:
+                store.commit(stage, audit())
+        assert store.view().generation == "old"
+    store.recover_pending_commit()
+    store.recover_pending_commit()
+    with store.begin("next"):
+        assert store.view().generation == "new"
+        assert store.view("old").generation == "old"
+        assert ArtifactRegistry(tmp_path).referenced_paths("publication:current") == (store.directory / "new",)
+
+
+@pytest.mark.parametrize("failure", ["registry_commit", "retire", "after_switch"])
+def test_commit_recovers_transient_metadata_error(tmp_path, monkeypatch, failure):
+    from quant.infrastructure import publication
+    from quant.infrastructure.artifact_registry import ArtifactRegistry
+
+    store = PublicationStore(tmp_path, ("snapshots",))
+    with store.begin("first") as stage:
+        store.commit(stage, audit())
+    with store.begin("second") as stage:
+        target, method = {
+            "registry_commit": (ArtifactRegistry, "commit"),
+            "retire": (ArtifactRegistry, "retire"),
+            "after_switch": (publication, "_atomic_json"),
+        }[failure]
+        original = getattr(target, method)
+        failures = []
+
+        def inject(*args, **kwargs):
+            if not failures and (failure != "after_switch" or args[0] == store.directory / "current.json"):
+                failures.append(failure)
+                if failure == "after_switch":
+                    original(*args, **kwargs)
+                raise OSError("interrupted write")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, method, inject)
+        store.commit(stage, audit())
+        assert failures == [failure]
+    assert store.view().generation == "second"
+    assert store.view("first").generation == "first"
+    registry = ArtifactRegistry(tmp_path)
+    assert registry.referenced_paths("publication:current:previous") == (store.directory / "first",)

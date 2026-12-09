@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -226,6 +227,7 @@ class PublicationStore:
             except BlockingIOError as exc:
                 raise PublicationError("Another publication is already running") from exc
             try:
+                self._finish_pending_commit()
                 previous = self.view()
                 if previous.generation is None:
                     baseline = self._clone(previous, f"baseline-{uuid.uuid4().hex}")
@@ -237,6 +239,11 @@ class PublicationStore:
                         "generation": baseline.generation, "kind": "legacy_baseline",
                     })
                     previous = self.view()
+                # A migrated pointer may predate the local artifact registry.
+                active = self.directory / previous.generation
+                registry.register(active, producer="publication", input_versions={},
+                                  retention_class="rebuildable", state="committed", only_if_missing=True)
+                registry.commit("publication:current", active)
                 staged = self._clone(previous, generation)
                 _atomic_json(self.directory / generation / "state.json", {
                     "status": "staging", "previous": previous.generation,
@@ -245,7 +252,7 @@ class PublicationStore:
                     with registry.lease((self.directory / generation,), owner=f"publication:{generation}", kind="build"), publication_context(staged):
                         yield staged
                 finally:
-                    if self.view().generation != staged.generation:
+                    if not self._pending_path.exists() and self.view().generation != staged.generation:
                         _atomic_json(self.directory / generation / "state.json", {
                             "status": "aborted", "previous": previous.generation,
                         })
@@ -254,8 +261,6 @@ class PublicationStore:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
     def commit(self, view: PublicationView, audit: dict[str, Any]) -> None:
-        from quant.infrastructure.artifact_registry import ArtifactRegistry
-
         if not view.writable or view.directory != self.directory or not view.generation:
             raise PublicationError("Invalid publication owner")
         freshness = audit.get("freshness_audit") or {}
@@ -266,19 +271,70 @@ class PublicationStore:
             or freshness.get("failures")
         ):
             raise PublicationError("Publication requires a successful strict freshness audit")
-        _atomic_json(self.directory / view.generation / "state.json", {
-            "status": "validated", "audit": audit,
+        previous = self.view().generation
+        if previous == view.generation:
+            return
+        state_path = self.directory / view.generation / "state.json"
+        state = json.loads(state_path.read_text())
+        if state.get("previous") != previous or state.get("status") != "staging":
+            raise PublicationError("Publication parent or writer state changed")
+        _atomic_json(state_path, {"status": "validated", "previous": previous, "audit": audit})
+        _atomic_json(self._pending_path, {
+            "generation": view.generation, "previous": previous,
+            "validated_state_sha256": hashlib.sha256(state_path.read_bytes()).hexdigest(),
         })
-        pointer_path = self.directory / "current.json"
-        previous = json.loads(pointer_path.read_text(encoding="utf-8"))
+        try:
+            self._finish_pending_commit()
+        except OSError:
+            # A transient metadata write can be retried under this writer's lock.
+            self._finish_pending_commit()
+
+    @property
+    def _pending_path(self) -> Path:
+        return self.directory / "pending_commit.json"
+
+    def recover_pending_commit(self) -> None:
+        """On service startup finish an interrupted commit unless a writer is active."""
+        if not self._pending_path.exists():
+            return
+        with (self.directory / "writer.lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            self._finish_pending_commit()
+
+    def _finish_pending_commit(self) -> None:
+        """Replay only the metadata switch for an already validated immutable tree.
+
+        Called with the publication writer lock held. Readers follow current.json.
+        """
+        from quant.infrastructure.artifact_registry import ArtifactRegistry
+
+        if not self._pending_path.exists():
+            return
+        intent = json.loads(self._pending_path.read_text())
+        generation = self._valid_id(intent["generation"])
+        previous = self._valid_id(intent["previous"])
+        current = self.view().generation
+        if current not in (generation, previous):
+            raise PublicationError("Pending publication parent changed")
+        directory = self.directory / generation
+        state_bytes = (directory / "state.json").read_bytes()
+        if hashlib.sha256(state_bytes).hexdigest() != intent["validated_state_sha256"]:
+            raise PublicationError("Pending publication validation record changed")
+        state = json.loads(state_bytes)
+        if state.get("status") != "validated" or state.get("previous") != previous or not (directory / "tree").is_dir():
+            raise PublicationError("Pending publication is not validated")
         registry = ArtifactRegistry(self.root)
-        registry.commit("publication:current", self.directory / view.generation)
-        if previous.get("generation"):
-            registry.retire(self.directory / previous["generation"])
-        _atomic_json(self.directory / "current.json", {
-            "generation": view.generation,
-            "previous": previous.get("generation"),
-            "committed_generations": sorted(set(previous.get("committed_generations", [])) | {previous["generation"], view.generation}),
-            "target_trade_date": audit.get("target_trade_date"),
-            "kind": "validated",
-        })
+        registry.commit("publication:current", directory)
+        registry.retire(self.directory / previous)
+        if current == previous:
+            pointer_path = self.directory / "current.json"
+            pointer = json.loads(pointer_path.read_text())
+            _atomic_json(pointer_path, {
+                "generation": generation, "previous": previous,
+                "committed_generations": sorted(set(pointer.get("committed_generations", [])) | {previous, generation}),
+                "target_trade_date": state["audit"].get("target_trade_date"), "kind": "validated",
+            })
+        self._pending_path.unlink()
