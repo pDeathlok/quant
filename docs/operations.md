@@ -95,10 +95,10 @@ python scripts/run_daily_web_refresh.py
 - 兼容命令 `daily --refresh-data` 会委托到这个入口，不再维护第二套生产步骤。
 - 只有维护或诊断时才使用 `daily --direct-pipeline`；它不会替代生产调度。
 
-命令结束时输出 manifest 路径。也可以查找最近一次：
+命令结束时输出本轮 manifest 路径。状态文件也会记录该路径，可在仓库根目录查询。
 
 ```bash
-find data/routine -name manifest.json -type f -print | sort | tail -1
+python -c "import json; from pathlib import Path; s = json.loads(Path('data/routine/latest_refresh_status.json').read_text()); print(s.get('manifest_path') or '本轮状态尚无 manifest 路径')"
 ```
 
 正式入口会先从当前生产产品和晋级模型反推活动依赖，只刷新该 scope 真正使用的数据。当前左侧 RankNet 已将 moneyflow、margin_detail、龙虎榜及所需指数纳入生产闭包；这些源会按合同刷新。`tradability`、holder-trade 等未被活动消费者要求的研究输入不会被顺带日更。
@@ -184,6 +184,14 @@ cd /absolute/path/to/quant && .venv/bin/python scripts/run_daily_web_refresh.py
 
 把 `/absolute/path/to/quant` 替换为部署机器上的仓库绝对路径。不要把 Token 或数据库密码直接写进调度配置；保存在权限受控的 `.env` 中。
 
+本机部署的每日 LaunchAgent 为 `com.didi.quant.daily-refresh`，在上海时区的周一至周五 15:55 触发，脚本再检查交易日历。仓库自带的 `webapp_service.sh install` 安装 Web 服务；迁移每日任务还需恢复其 LaunchAgent、解释器和入口路径。在 macOS 上分别检查两项任务及实际监听地址。
+
+```bash
+launchctl print "gui/$(id -u)/com.didi.quant.webapp"
+launchctl print "gui/$(id -u)/com.didi.quant.daily-refresh"
+lsof -nP -iTCP:8088 -sTCP:LISTEN
+```
+
 ## 手工刷新页面工作区
 
 在页面点击“更新全部”，或通过 API：
@@ -230,7 +238,7 @@ cd /absolute/path/to/quant && PYTHONPATH=src python3 -m quant.routine.cli web-re
 1. 读取项目 `.env`。
 2. 获取 `.run/daily_web_refresh.lock` 跨进程锁；已有任务运行时立即返回 `busy`，不启动第二套写盘任务。
 3. 用 Tushare `trade_cal` 判断当天是否为 A 股交易日；非交易日跳过，无法可靠确认时按失败处理。
-4. 定时脚本默认尝试重启托管服务，有活动任务时会复用服务。传入 `--no-restart-service` 可直接复用健康服务。`quant.routine.cli web-refresh` 默认复用健康服务。
+4. 定时脚本和 CLI 默认复用健康服务。需要重载代码时显式使用 `--restart-service`；已有活动任务时先接管监控。
 5. 检查 `http://127.0.0.1:8088/api/health` 和前端首页 `http://127.0.0.1:8088/`，确认前后端已就绪。
 6. 触发 `POST /api/selector/refresh-latest`，作用域默认 `all`。
 7. 轮询 `/api/selector/refresh-latest/status`。网页显示已完成步数、当下的状态消息和各步骤状态。并行步骤先完成时只增加相应步数，总步数进度不表示剩余耗时。
@@ -346,9 +354,20 @@ B1-family 与 z-skill 的生产信号刷新一次读取统一行情分区，再�
 
 日线和 `daily_basic` 完成后，流水线按活动依赖注册表刷新参考数据：`stock_basic` 每日轻量轮询，沪深300按最新日期回看 10 天增量合并，`fina_indicator` / `income` / `cashflow` 通过 VIP 接口重拉最近 5 个报告期，并更新 `v44` 使用的全市场分析师一致预期快照。`stk_limit` / `suspend_d` / `stock_st` 组成的 tradability 快照当前没有生产消费者，只在研究或显式回填任务中刷新。随后只读本地正式行情和沪深300生成市场状态。同一交易日重试只会复用合同哈希和日期都通过门禁的检查点。所有写入都使用业务唯一键去重和临时文件原子替换；审计位于 `data/raw/source_audit/*_reference_data/manifest.json`。
 
-若任务在共享数据刷新之后失败，当天重试会直接复用已通过门禁的日线、`daily_basic` 和参考数据，从特征计算阶段续跑；复用前必须同时满足源清单预期交易日、本地统一行情日期和 `daily_basic` 日期一致。若核心与扩展股票池已经完成，则从下游工作区或快照阶段续跑。缺少源检查点或日期不一致时会重新执行源刷新，不从下游产物反推“源已成功”。跨日任务不会复用旧检查点。
+若任务在共享数据刷新之后失败，当天重试会评估能否复用已通过门禁的日线、`daily_basic` 和参考数据，从特征计算阶段续跑；复用前必须同时满足源清单预期交易日、本地统一行情日期和 `daily_basic` 日期一致。若核心与扩展股票池已经完成，则从下游工作区或快照阶段续跑。缺少源检查点或日期不一致时会重新执行源刷新，不从下游产物反推“源已成功”。跨日任务不会复用旧检查点。
 
 长线、茶大和三倍量策略的当前生产选择也来自 `configs/strategies/*.yaml`；每日刷新清缓存时重新加载。可转债趋势增强 YAML 明确标记为 `research_only`，不会被误认为 Web 生产策略。
+
+### 判断重试花在哪里
+
+先从 `data/routine/latest_refresh_status.json` 的 `manifest_path` 定位这一轮，再查看清单的 `result`。并行步骤会重叠，整轮耗时取开始和结束时间之差。
+
+| 要回答的问题 | 证据 |
+| --- | --- |
+| 旧行情是否重新核验 | `historical_integrity.reused_months`、`audited_months`、`failure_count`。按月比对行情与基础数据内容、交易日历和审计规则；源修复标记每次检查。 |
+| 封存耗时多少 | `market_snapshot.export_seconds`、`capture_metrics`、`export_bytes`。审计缓存与供评分使用的封存输入各自记录。 |
+| 算子在等待还是计算 | `feature_stage_dag.operation_metrics` 与 `output_dag.operation_metrics` 下的 `queue_seconds`、`checkpoint_probe_seconds`、`execution_seconds`、`checkpoint_reused`。旧清单可能缺少新增字段。 |
+| 已计算但仍显示旧日期 | 检查 `dependency_postflight`、`publication` 和当前指针。若提交元数据写入中断，按[发布恢复流程](runtime_recovery.md#发布切换中断)核对。 |
 
 ## 常见故障
 
@@ -404,7 +423,7 @@ ROUTINE_DAILY_FINAL_RETRY_SLEEP=1.5
 curl http://127.0.0.1:8088/api/selector/refresh-latest/status
 ```
 
-如果服务进程已经重启，状态会被标记为中断或过期；确认没有其他刷新进程后重新提交任务。
+Web 重启后，独立刷新进程可以继续运行。查看响应的 `job_active`、`run_id`、`heartbeat_at` 和 `.run/web-refresh-worker.log`。独立进程持有所有权锁期间，服务返回持久化进度；进程退出且状态仍为 queued/running 时，服务将其标记为失败。确认终态后用原日期和作用域重试。
 
 ### 页面数据日期没有变化
 

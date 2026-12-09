@@ -22,9 +22,11 @@ Tushare-first 的量化研究与每日策略工作台，覆盖短线、缠论、
 
 - 项目声明 Python 3.9 或更高版本；完整应用和新增研究脚本建议使用 Python 3.13。CI 的版本覆盖范围见 [开发说明](docs/development.md)。
 - 正式刷新行情时需要有效的 `TUSHARE_TOKEN`。
-- MySQL 为生产推荐项；本地开发可以仅使用 Parquet。
+- 可使用 MySQL 或文件后端。以 Parquet 作为正式源时，在本机环境中同时设定 `MARKET_DATA_BACKEND=file` 和空的 `MARKET_DATA_SQL_URL=`。
 
 下列命令以 macOS/Linux Shell 为例；Windows 用户需要使用对应的虚拟环境激活和环境变量语法。
+
+换机或恢复旧数据时，先按[新机恢复与验收](docs/runtime_recovery.md)准备模型、用户记录及发布快照。
 
 ## 快速开始
 
@@ -59,7 +61,7 @@ PYTHONPATH=src python -m quant.routine.cli web-refresh
 执行顺序为：
 
 1. 获取跨进程单实例锁，并用交易日历确认当天是否执行。
-2. 定时脚本默认尝试重启托管服务（已有活动任务时接管监控），通过 API 启动与页面“更新全部”一致的任务；`--no-restart-service` 可复用健康服务。
+2. 脚本默认复用健康服务，通过 API 提交任务或接管监控。Web 启动独立刷新进程，进度写入运行清单和状态文件。
 3. 按活动依赖闭包清理缓存并刷新共享 Tushare 行情、当前策略实际需要的 `daily_basic` 与参考数据；`tradability` 只在研究/显式回填任务中刷新。
 4. 使用截至当日的沪深300、全市场宽度、波动率和成交额生成市场状态日期快照与 `latest.json`。
 5. 先增量构建便宜的规则信号和 B1/Z 候选并集，再只为命中股票计算完整重因子，避免全市场重复计算和两套进程池争抢资源。
@@ -82,7 +84,7 @@ PYTHONPATH=src python -m quant.routine.cli web-refresh
 | --- | --- | --- |
 | `TUSHARE_TOKEN` | 无 | 正式拉取 Tushare 数据时必填 |
 | `MARKET_DATA_BACKEND` | `mysql` | `mysql`/`sql` 使用 SQL 主存储，其他值使用 Parquet |
-| `MARKET_DATA_SQL_URL` | 无 | MySQL 后端必填；改用 Parquet 时显式设置 `MARKET_DATA_BACKEND=file` |
+| `MARKET_DATA_SQL_URL` | 无 | MySQL 后端必填；纯文件部署留空，以便页面快照也写入文件 |
 | `MARKET_DATA_ROOT` | `data/raw` | Parquet 数据根目录 |
 | `MARKET_DATA_MIRROR_PARQUET` | `1` | SQL 写入时是否同时更新 `data/raw/daily_partitioned/year_month=YYYYMM/data.parquet` |
 | `MARKET_DATA_SQL_BATCH_SIZE` | `5000` | 全市场 MySQL 批量 upsert 每批行数 |
@@ -144,48 +146,7 @@ python -m ruff check --select E9,F63,F7,F82 src tests scripts
 
 ## 配债股自选池复核任务
 
-配债股出入池使用独立的两阶段脚本执行。默认命令只生成待确认名单，不修改自选池：
-
-```bash
-python scripts/review_convertible_bond_watchlist.py plan
-```
-
-脚本要求 `data/routine/convertible_bond_allotments_latest.json` 是当日全部事件源轮询成功的快照。如快照未更新，可在生成名单时显式刷新配债事件源；该操作调用每日更新和页面使用的同一个 `get_convertible_bond_allotments` 入口，统一执行公告轮询、质量门禁和快照落盘。随后仅从本次缓存生成包含已过登记日记录的复核全集，不会再次独立联网刷新：
-
-```bash
-python scripts/review_convertible_bond_watchlist.py plan --refresh
-```
-
-生成计划前会逐股比较每日页面结果和复核全集中的阶段、公告标题、公告日期和公告链接；两边任一股票缺失或公告证据不一致都会中止，不产出可执行计划。计划会写入 `data/routine/convertible_bond_watchlist_review_latest.json`，并输出待出池、待入池、待补配债标记和需人工复核四类名单。只有确认名单后，才将计划输出的完整 `plan_id` 赋给同名 Shell 变量并执行：
-
-```bash
-PYTHONPATH=src python scripts/review_convertible_bond_watchlist.py apply \
-  --plan data/routine/convertible_bond_watchlist_review_latest.json \
-  --confirm "$plan_id"
-```
-
-`apply` 会拒绝错误确认码、非当日计划，以及生成计划后又被其他操作改动过的自选池。执行前会在同目录生成 `watchlist.before_cb_review_<时间>_<plan_id>.json` 备份，再原子更新正式自选池。入池条件是“上市委通过”或“同意注册”；股权登记日早于复核日才列为待出池。数据源缺失或阶段异常回退只会进入人工复核，不会自动出池。
-
-每次确认执行还会同步所有有效配债股的任务信息，而不只处理新增股票：备注区块统一刷新阶段、配售参数、股权登记日、最新价格及日期、日/周/月 KDJ、公告标题和链接。原有人工备注及其他提醒保持不变；每只有效配债股都会确保存在一个可独立触发的 `日线J < 5` 提醒，已有相同单条件提醒时不重复添加。出池股票随自选池记录一并清理备注和提醒。
-
-名单原子更新后，脚本会立即轻量刷新全部自选股的买入分、持有分、评分日期和特征质量，并更新 `data/research/similar_patterns/web_watchlist_analysis.json`；该步骤不重跑耗时的相似走势案例分析。评分必须覆盖全部自选股，否则脚本恢复执行前备份并报告失败，避免出现名单已加入但页面评分为空的半完成状态。
-
-### 配债公告回归测试集
-
-公告适配样本集中维护在 `tests/fixtures/convertible_bond_announcement_cases.json`，分为两类：
-
-- `title_cases`：单条公告是否属于公开发行配债流程，以及对应阶段；
-- `timeline_cases`：同一股票连续公告后的最终阶段，防止普通后续公告覆盖已经确认的更高阶段。
-
-遇到新的公告措辞、漏报或误报时，先把真实标题加入该文件，再调整分类规则。定向可转债、并购支付对价型可转债，以及转股、付息、赎回等存量债券公告必须保留反例。执行：
-
-```bash
-PYTHONPATH=src python -m pytest -q tests/test_convertible_bond_announcement_cases.py
-```
-
-该测试文件由常规 `pytest` 自动发现，无需单独接入每日任务。
-
-每周六 09:00 的 Codex 任务会刷新并核对公告证据、页面配债池、复核结果和自选池名单。若发现漏报、误报或两条结果不一致，任务应先将真实公告加入上述测试集，再修复共享分类代码，运行配债相关测试和完整测试套件；测试全部通过后重新生成待执行名单。自动任务不得执行 `apply`，自选池仍需人工确认后修改。
+用 `python scripts/review_convertible_bond_watchlist.py plan` 生成待确认名单。公告核对、确认写入、名单备份和配债回归样本见[配债股自选池复核手册](docs/convertible_bond_watchlist_review.md)。
 
 ## 回测结果契约
 
@@ -204,7 +165,7 @@ PYTHONPATH=src python -m pytest -q tests/test_convertible_bond_announcement_case
 
 CLI 本地回测默认使用项目自有 `AShareExecutionConfig`：佣金率 `0.03%`、卖出印花税 `0.05%`、双向过户费 `0.001%`、最低佣金 5 元、100 股整手、T+1，以及单根行情最多成交 10% 成交量。佣金和最低佣金是研究假设，可按真实账户覆盖；完整配置会写入 `engine.artifacts.metadata["execution_policy"]`，便于复现。
 
-执行规则由本项目定义和校验，akquant 仅作为当前底层成交适配器。每日流程用 Tushare `stk_limit`、`suspend_d`、`stock_st` 和 `stock_basic` 生成 `data/raw/tradability/YYYYMMDD.parquet`；`AShareTradabilityPolicy` 在项目订单门禁和模拟券商中拒绝缺失数据、停牌、涨停买入、跌停卖出及上市前订单。由于 akquant 当前没有稳定的自定义撮合返回协议，原始 akquant 撮合仍只负责兼容回测，不能被当作这套门禁已经自动执行。
+执行规则由本项目定义和校验，akquant 仅作为当前底层成交适配器。研究回填流程用 Tushare `stk_limit`、`suspend_d`、`stock_st` 和 `stock_basic` 生成 `data/raw/tradability/YYYYMMDD.parquet`；`AShareTradabilityPolicy` 在项目订单门禁和模拟券商中拒绝缺失数据、停牌、涨停买入、跌停卖出及上市前订单。由于 akquant 当前没有稳定的自定义撮合返回协议，原始 akquant 撮合仍只负责兼容回测，不能被当作这套门禁已经自动执行。
 
 `SimulatedBroker` 复用相同执行配置和门禁，执行最低佣金、双向过户费、卖出印花税、整手、T+1 与成交量参与率，并用注入的最新价估值；持仓、订单、成交和当日可卖数量可以原子持久化，日终通过 `reconcile_account()` 对账。
 

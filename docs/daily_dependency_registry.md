@@ -38,7 +38,7 @@ data_source -> feature -> model_score -> product
 ### 必须与目标交易日精确一致
 
 - A 股日线、当前 scope 所需的 `daily_basic`、沪深300日线；
-- B1/Z 活动候选信号和项目因子、B1/Z 模型分、买入/持有分、短线快照；
+- 活动策略的候选信号、左侧 RankNet 与右侧统一排序输入和评分、短线发布快照；
 - Chan 当日候选、特征、模型分和策略产物；
 - 长线价格/市场状态/因子截面与 Tea/Tea-safe/v44 产物；
 - 可转债当日行情、网格计划和配债页面所需日频输入；
@@ -57,13 +57,13 @@ data_source -> feature -> model_score -> product
 - 相似走势历史参考向量：最多每 7 天更新，目标向量仍每日计算；
 - BYD 5 分钟训练样本：新样本到达时更新，并受 60 日 SLA 约束；它不是当日特征；
 - 模型训练、回测、校准和晋级：仅在研究/发布流程运行；
-- selector 历史训练参考、long-entry v1/v2 研究模型、tradability 研究标签、margin/moneyflow/holder-trade 等无当前生产消费者的数据：不进入生产日更闭包。
+- selector 历史训练参考、long-entry v1/v2 研究模型、tradability 研究标签和无活动消费者的 holder-trade 数据按研究需要更新。
 
-当前模型合同由 artifact 动态得到：B1 为 147 列，Z 为 112 列且是 B1 子集，selector 为 49 列，Chan 为 46 列。只要 B1 仍为生产版本，147 个项目日频因子没有安全的列级停更空间。Chan 的三项 top-list 列目前在晋级 artifact 中有效重要性为零，因此 top-list 源会被活动闭包裁掉；以后新模型真正使用这些列，源会自动重新进入日更计划。
+### 排序模型与活动源
 
-Z/Chan 目前仍从 `models/research` 路径被生产日更消费，注册表会把它们标成 `production_consumed_from_research_path` 技术债，但仍按生产模型严格编译特征和哈希。下一次晋级必须迁入 `models/production`，补齐正式 release manifest 后才能删除这项豁免。
+左侧 RankNet 使用资金流、融资融券明细、龙虎榜和配置指定的指数。即使单个模型对某个源没有有效特征，只要同一 scope 内还有其他活动消费者，该源仍须刷新。模型列数和有效输入以该版本 artifact 编译出的合同为准。文末的 8 月验证基线保留当时的计数。
 
-右侧统一排序的生产节点已预注册但默认 dormant。`configs/strategies/right_side_ranking_selector.yaml` 是 `score.selector` 排序上游的唯一显式 source 开关：默认只消费现有 `score.z_skill`；只有 composite approval 同时给出 `replace_online=true`、`legacy_online_artifact_gate.passed=true`，并且 `promotion.enabled=true`、source 为 `right_side_unified` 时，`short/all` DAG 才加入 `feature.right_side_unified -> score.right_side_unified`。架构对照胜出或 research shadow 通过均不能单独授权生产替换。晋级态不是整节点替换，而是双源、按信号互斥路由：14 个右侧/混合成员只消费新的 `ranking_score`，`DUICHEN_VA/NANA/YIDONG_DILIAN` 仍消费旧 Z 分数；同一右侧成员不能混用两源。旧 Z 的 7 个被接管成员共 21 份 artifact 仅作 rollback 保留，3 个低吸成员共 9 份 artifact 继续进入活动合同。独立 `rightSideRankingCandidate` scope 用于晋级前验证 production artifact/schema/checksum/日期/覆盖。统一模型不能伪装成旧的 up/down 概率，买卖策略层也不在该模型合同内。
+右侧页面目前使用 `right_side_unified`。配置声明了适用的策略、冻结归一化和上线审批，评分节点依赖 `feature.right_side_unified`。恢复时应核对审批和模型身份，按目标日验证输入覆盖。新模型接入和回滚应重新编译活动合同。见[右侧选择器配置](../configs/strategies/right_side_ranking_selector.yaml)及[生产模型恢复说明](runtime_recovery.md)。
 
 因子字段的采样频率与生产物化频率是两个概念。例如财务字段按公告到达，长线选股截面仍要在每个交易日以 PIT 方式重新物化。当前长线节点读取 8 年估值上下文和 450 个自然日价格上下文，但只发布目标日分区。
 

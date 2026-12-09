@@ -11,10 +11,11 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e ".[dev]"
 test -f .env || cp .env.example .env
-PYTHONPATH=src python scripts/run_webapp.py
 ```
 
 源码仓库不含 `data/`、`models/`、`reports/` 和 `web/data/` 的运行产物。启动前从受控备份恢复当前生产配置引用的模型、策略清单及权重，并核对哈希；缺少活动模型时应用初始化也可能失败。要查看已有结果，还需恢复正式行情、页面产物与对应发布指针。只用 Parquet 时显式设置 `MARKET_DATA_BACKEND=file`，不要保留 `mysql` 后端再假设会自动回退。不要通过放宽日期、缺失数据或模型身份检查让空环境看起来已就绪。
+
+模型、数据和后端就绪后，运行 `PYTHONPATH=src python scripts/run_webapp.py`。纯文件部署还应清空 `MARKET_DATA_SQL_URL`，避免选股快照尝试连接旧数据库。换机时哪些文件需要成套恢复见[新机恢复与验收](runtime_recovery.md)。
 
 ## 本地回归
 

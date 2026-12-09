@@ -53,6 +53,8 @@ Source Quality CI 检查生产导入边界，并用封存测试数据验证复�
 - Web 日刷的模型评分、Chan 和右侧计算共享 `ROUTINE_CPU_WORKER_BUDGET`，两个并行阶段分别分配预算，避免各任务独立按上限启动造成 CPU 过量竞争。
 - 默认预算和各计算器上限来自 `configs/factors/governance.json`；环境变量只用于单次部署覆盖。
 
+核对日更效率时，用清单区分步骤执行、等待资源和复用检查的耗时。历史审计的按月复用与排序特征的按股票复用有各自的输入版本和覆盖证明。比较两轮时先对齐交易日、scope 和输入修订情况，再检查 strict postflight。字段及排查入口见[日常运维](operations.md)。
+
 ## 配置变更
 
 将研究候选晋级日更可在 `factor_overrides` 设置 `lifecycle`、`refresh_cadence` 和 `active_consumers`。计算器必须已启用并具有 `routine_node`，否则静态校验拒绝启动。调整进程池只修改对应 `calculators.<id>`；全局预算修改 `execution.global_cpu_worker_budget`。

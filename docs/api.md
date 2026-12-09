@@ -12,7 +12,7 @@
 
 | 方法 | 路径 | 主要参数 | 用途 |
 | --- | --- | --- | --- |
-| `GET` | `/api/selector/stocks` | `strategies`、`signal_date`、`include_extended`、`refresh` | 短线股票池 |
+| `GET` | `/api/selector/stocks` | `strategies`、`side`、`signal_date`、`include_extended`、`refresh` | 短线股票池 |
 | `GET` | `/api/selector/calendar` | `start`、`end` | 可复盘交易日 |
 | `GET` | `/api/b1/plan` | `refresh`、`signal_date` | B1 每日计划 |
 | `POST` | `/api/b1/plan/refresh` | JSON `signal_date` | 强制刷新 B1 计划 |
@@ -73,6 +73,10 @@ curl http://127.0.0.1:8088/api/selector/refresh-latest/status
 状态响应包含 `run_id`、`trade_date`、`status`、`percent`、`current_step`、`steps`、`result` 和 `error`。网页按 `steps` 显示已完成步数，`percent` 保留为兼容字段。终态为 `success` 或 `failed`，可通过 `manifest_path` 查看运行清单。当日全量任务将股指步骤记在 `steps` 的 `index_futures` 项，预案结果写入 `result.index_futures`。
 
 `/api/selector/stocks` 还返回同日 ETF 资金背景 `etf_flow`；历史查询按信号日读取。已启用的模型组合由正式发布产物读取，不在 GET 请求中重新训练。模型/日期不匹配的候选结果不能替代历史发布快照。
+
+### 选股查询默认值
+
+`GET /api/selector/stocks` 使用页面默认的扩展股票池。`side` 接受 `all`（默认）、`left`、`right`。指定 `strategies` 时可用逗号分隔多个策略；省略 `include_extended` 时 API 向该筛选传入 false，服务层会识别已选择的扩展策略。显式传 `include_extended=false` 请求相应口径，能否读取取决于该代已发布的快照。读取历史结果可同时指定交易日与发布代。
 
 ### 核验页面实际读取
 

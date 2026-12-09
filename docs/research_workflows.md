@@ -1,6 +1,6 @@
 # 研究与生产入口索引
 
-更新于 2026-11-15。本页梳理当前代码与配置，不重新认证历史收益，也不执行训练、数据抓取或发布。
+生产入口核对日期为 2026-12-09。本页梳理当前代码与配置，不重新认证历史收益，也不执行训练、数据抓取或发布。
 
 ## 股票排名与模型应用
 
@@ -17,7 +17,13 @@
 
 表中脚本均位于 `scripts/research/`。许多是固定目录和参数的阶段性研究脚本，直接执行可能重写研究产物；执行前阅读对应档案与脚本入口，不能假定所有脚本都支持无副作用的 `--help`。
 
-当前左侧采用冻结 RankNet 融合；右侧保持现有模型。短线应用组合配置是 `configs/strategies/application_portfolio.json`，每日运行入口在 `quant.routine.application_portfolio_production`。`scripts/run_application_portfolio.py` 是独立候选/影子评分入口，不等于正式页面发布；`scripts/run_left_ranknet_release.py --date YYYY-MM-DD` 会运行指定日期评分，应作为维护命令使用。
+当前左侧采用冻结 RankNet 融合；右侧页面排序源由 `configs/strategies/right_side_ranking_selector.yaml` 选择。短线应用组合配置是 `configs/strategies/application_portfolio.json`，每日运行入口在 `quant.routine.application_portfolio_production`。`scripts/run_application_portfolio.py` 是独立候选/影子评分入口，不等于正式页面发布；`scripts/run_left_ranknet_release.py --date YYYY-MM-DD` 会运行指定日期评分，应作为维护命令使用。
+
+### 恢复生产模型时的版本关系
+
+- 左侧依照 `left_side_unified.yaml` 的模型清单加载 RankNet 融合。右侧模型切换还要核对上线审批、冻结归一化和依赖该基础模型哈希的 ETF 排序配置。
+- 组合策略读取 `application_portfolio.json` 中的 `policy` 路径并验证 `policy_sha256`。12 月 8 日恢复版本指向 `application_portfolio_v1_recovery_20261208/policy.json`，换机时按配置恢复对应策略文件。
+- Chan 从 2026-12-08 起沿用原模型，用重建的冻结参考集校准。本次 Top 80 阈值约由 0.39316 调整为 0.37852。复现该批结果需同时保留模型、参考集和此次决策记录。阈值属于该版本，其他版本以各自发布材料为准。
 
 ### 可选神经网络实验环境
 

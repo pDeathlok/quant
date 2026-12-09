@@ -1,4 +1,4 @@
-# 项目结构与 MySQL 存储说明
+# 项目结构与存储后端
 
 ## 目标结构
 
@@ -51,6 +51,10 @@ web/data/   静态快照
 当前生产数据源为 Tushare。旧 AkShare 拉取脚本和 `DataFetcher` 已清理，避免项目同时存在两套口径。
 
 保留 `FactorDataAdapter` 对历史字段格式的适配能力，但它只负责字段转换，不再承担数据源切换。
+
+## 纯文件部署
+
+在 `.env` 同时配置 `MARKET_DATA_BACKEND=file` 与空的 `MARKET_DATA_SQL_URL=`。行情按文件后端读取；选股快照写入路径还会检查 SQL URL，遗留连接串可能导致发布在写入快照时失败。Web 与调度进程应使用相同配置。迁移目录和指针的顺序见[新机恢复与验收](runtime_recovery.md)。
 
 ## MySQL 存储
 

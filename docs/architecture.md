@@ -89,7 +89,11 @@ python scripts/run_daily_web_refresh.py
 
 ```mermaid
 flowchart TD
-    A[按作用域刷新共享行情与参考数据] --> S[封存输入与校验身份]
+    Q[页面或定时入口提交任务] --> B[Web 保存任务并启动独立进程]
+    B --> A[按作用域刷新行情与参考数据]
+    A --> H[全量作用域历史审计]
+    H --> S[封存输入与校验身份]
+    A -->|其他作用域按合同执行| S
     S --> F[规则信号与共享特征]
     S --> V[提前分析相似走势向量]
     S --> W[可转债 / 配债股 / 市场过渡]
@@ -100,10 +104,20 @@ flowchart TD
     V --> J
     W --> G[完整性与日期门禁]
     J --> G
-    G --> R[原子提交发布代与运行 manifest]
+    G --> R[原子切换发布指针]
+    R --> T[记录后续步骤及运行终态]
 ```
 
-调度和发布边界：
+### 代码归属
+
+| 需要改动的行为 | 入口与边界 |
+| --- | --- |
+| 提交、监控和恢复刷新进程 | [Web 编排](../src/quant/webapp/services.py) 写入任务状态，[独立 worker](../src/quant/webapp/refresh_worker.py) 继承所有权锁并运行。CLI 通过 HTTP 驱动同一条路径。 |
+| 生产算子、资源和复用 | [生产 DAG](../src/quant/routine/production_dag.py) 接入封存输入，[执行器](../src/quant/routine/dag_executor.py) 负责预算、检查点和耗时。新增排名特征走共享特征入口。 |
+| 日期门禁和原子发布 | [发布门禁](../src/quant/routine/publication_gate.py) 汇总覆盖与新鲜度，[发布存储](../src/quant/infrastructure/publication.py) 管理验证记录、代际切换和中断恢复。 |
+| 页面读取 | [发布中间件](../src/quant/webapp/publication_middleware.py) 为每个请求固定可读代并返回版本头。验收取页面实际读取的日期。 |
+
+### 调度和发布边界
 
 - `daily_dependencies.py` 声明源、特征、模型和产品依赖；输出 DAG 从请求作用域的依赖闭包选择可执行操作。显式空节点集合不执行任何任务。
 - 当前左侧 RankNet 使用日线、daily_basic、龙虎榜、资金流、融资融券和所需指数；启用的应用组合依赖两侧评分与共享源。已完成的多输出操作按 owner 去重。

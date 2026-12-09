@@ -4,6 +4,7 @@
 
 ## 开始使用
 
+- [新机恢复与验收](runtime_recovery.md) 说明运行包、用户记录、发布指针和模型依赖的恢复顺序。
 - [项目 README](../README.md)：安装、快速启动、主要配置和常用命令。
 - [开发、验证与提交](development.md)：环境、隔离回归、目录归属与提交约定。
 - [研究与生产入口索引](research_workflows.md)：排名、模型应用、ETF 与股指期货的脚本和发布边界。
@@ -35,6 +36,8 @@
 - [变量实现矩阵](factor_variable_implementation_matrix.md)
 
 ## 策略档案
+
+配债股从公告复核到自选池确认写入的操作步骤见[配债股自选池复核手册](convertible_bond_watchlist_review.md)。
 
 生产和重点研究策略统一保存在 [`docs/strategies/`](strategies/)：
 
