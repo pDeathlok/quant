@@ -55,28 +55,42 @@ def dataset_manifest_changes(previous: Mapping | None, current: Mapping) -> Node
         return NodeChanges(full_rebuild=True)
     old = {chunk["path"]: chunk for chunk in previous.get("files", ())}
     new = {chunk["path"]: chunk for chunk in current.get("files", ())}
-    changed: list[Mapping] = []
+    from quant.data.market_snapshot import chunk_symbols
+
+    partitions = set()
+    keys = set()
+    same_dictionary = previous.get("symbol_dictionary") == current.get("symbol_dictionary")
     for path in old.keys() | new.keys():
         before, after = old.get(path), new.get(path)
+        if before == after and (same_dictionary or "symbol_bits" not in before):
+            continue
+        if before is not None and "symbol_bits" in before:
+            before = dict(before)
+            before["symbols"] = sorted(chunk_symbols(previous, before))
+            del before["symbol_bits"]
+        if after is not None and "symbol_bits" in after:
+            after = dict(after)
+            after["symbols"] = sorted(chunk_symbols(current, after))
+            del after["symbol_bits"]
         if before == after:
             continue
         before_blocks = _complete_date_blocks(before) if before is not None else {}
         after_blocks = _complete_date_blocks(after) if after is not None else {}
         if before_blocks is not None and after_blocks is not None:
-            changed.extend(
+            changed = (
                 block for period in before_blocks.keys() | after_blocks.keys()
                 if before_blocks.get(period) != after_blocks.get(period)
                 for block in (before_blocks.get(period), after_blocks.get(period)) if block is not None
             )
         else:
             # Older manifests cannot prove which history prefix is unchanged.
-            changed.extend(chunk for chunk in (before, after) if chunk is not None)
-    if any(not chunk.get("min_date") or not chunk.get("symbols") for chunk in changed):
-        return NodeChanges(full_rebuild=True)
-    return NodeChanges(
-        partitions=tuple(sorted({chunk["min_date"] for chunk in changed})),
-        keys=tuple(sorted({symbol for chunk in changed for symbol in chunk["symbols"]})),
-    )
+            changed = (chunk for chunk in (before, after) if chunk is not None)
+        for chunk in changed:
+            if not chunk.get("min_date") or not chunk.get("symbols"):
+                return NodeChanges(full_rebuild=True)
+            partitions.add(chunk["min_date"])
+            keys.update(chunk["symbols"])
+    return NodeChanges(partitions=tuple(sorted(partitions)), keys=tuple(sorted(keys)))
 
 
 def implementation_paths(root: Path, declarations: Iterable[str]) -> tuple[str, ...]:

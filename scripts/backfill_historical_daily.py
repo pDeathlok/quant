@@ -173,8 +173,6 @@ def main() -> int:
     os.environ.update(load_env_file(DEFAULT_ENV_PATH))
     prior_changed_dates: set[str] = set()
     if REPORT_PATH.is_file():
-        import json
-
         prior_report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
         if prior_report.get("acknowledged") is not True:
             prior_changed_dates = set(prior_report.get("changed_dates") or [])

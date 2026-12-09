@@ -168,6 +168,25 @@ def _read_daily_basic_turnover_history(
     )
 
 
+def _candidate_daily_frames(daily_dir: Path, symbols: list[str]):
+    from quant.data.market_snapshot import current_market_snapshot
+
+    snapshot = current_market_snapshot()
+    if snapshot is None:
+        for symbol in symbols:
+            path = _resolve_daily_path(daily_dir, symbol)
+            if path is not None:
+                yield symbol, read_daily_file(path)
+        return
+
+    # Read each sealed history chunk once per batch. Each symbol still receives
+    # its full available history for rolling windows and next-open alignment.
+    for start in range(0, len(symbols), 64):
+        batch = snapshot.available(daily_dir.name, symbols=symbols[start:start + 64])
+        for symbol, frame in batch.groupby("ts_code", sort=True):
+            yield symbol, read_daily_file(daily_dir / f"{symbol}.parquet", source_frame=frame)
+
+
 def _build_recent_feature_dataset(
     candidates: pd.DataFrame,
     daily_dir: Path,
@@ -190,11 +209,9 @@ def _build_recent_feature_dataset(
     )
 
     frames: list[pd.DataFrame] = []
-    for symbol, group in signal.groupby("symbol"):
-        path = _resolve_daily_path(daily_dir, str(symbol))
-        if path is None:
-            continue
-        daily = read_daily_file(path)
+    signals_by_symbol = signal.groupby("symbol")
+    for symbol, daily in _candidate_daily_frames(daily_dir, list(signals_by_symbol.groups)):
+        group = signals_by_symbol.get_group(symbol)
         daily["ts_code"] = daily["symbol"].map(normalize_ts_code)
         symbol_turnover = turnover_history[
             turnover_history["ts_code"].eq(normalize_ts_code(symbol))

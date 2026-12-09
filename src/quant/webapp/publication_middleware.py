@@ -11,11 +11,12 @@ from quant.infrastructure.artifact_registry import publication_read_lease
 class PublicationMiddleware:
     def __init__(self, app):
         self.app = app
+        self._observed_generation = None
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        from quant.webapp.services import _publication_store
+        from quant.webapp.services import _publication_store, _reload_production_strategy_configs
 
         try:
             store = _publication_store()
@@ -23,6 +24,10 @@ class PublicationMiddleware:
             requested = headers.get(b"x-quant-generation", b"").decode("ascii", errors="ignore") or None
             control = scope["path"].startswith("/api/selector/refresh-latest") or scope["path"] == "/api/health"
             with publication_read_lease(store.root, lambda: store.view(None if control else requested)) as view, publication_context(view):
+                if (control or not requested) and view.generation != self._observed_generation:
+                    _reload_production_strategy_configs()
+                    self._observed_generation = view.generation
+
                 async def send_pinned(message):
                     if message["type"] == "http.response.start":
                         message = {**message, "headers": [

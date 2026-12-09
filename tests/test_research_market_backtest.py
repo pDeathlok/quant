@@ -19,6 +19,7 @@ from analyze_b1_formal_combos import COMBOS, combo_mask  # noqa: E402
 from refresh_chan_model_live_scores import (  # noqa: E402
     _add_predictions,
     _build_recent_feature_dataset,
+    _candidate_daily_frames,
     _resolve_daily_path,
 )
 from quant.ml.feature_coverage import RequiredFeatureCoverageError  # noqa: E402
@@ -136,6 +137,28 @@ def test_add_future_prices_reads_canonical_market_partitions(monkeypatch, tmp_pa
     assert result.iloc[0]["entry_open"] == 10.1
     assert result.iloc[0]["date_t1"] == pd.Timestamp("2026-07-16")
     assert result.iloc[0]["close_t2"] == 10.2
+
+
+def test_chan_batched_histories_match_independent_sealed_reads(tmp_path: Path) -> None:
+    from backtest_chan_daily import read_daily_file
+    from quant.data.market_snapshot import export_market_snapshot, pinned_market_snapshot
+
+    root = tmp_path / "raw"
+    store = MarketDataStore(MarketDataStoreConfig(backend="parquet", root=root))
+    symbols = [f"{i:06d}.SZ" for i in range(1, 66)]
+    bars = pd.DataFrame([
+        {"ts_code": s, "trade_date": date, "close": i + offset, "vol": i * 100}
+        for i, s in enumerate(symbols, 1)
+        for date, offset in [("20261207", 0), ("20261208", 1)]
+    ])
+    store.write_market_batch(bars)
+    sealed = export_market_snapshot(store, tmp_path / "sealed", datasets=("daily",))
+    daily = root / "daily"
+    with pinned_market_snapshot(sealed.manifest_path):
+        actual = dict(_candidate_daily_frames(daily, symbols))
+        assert set(actual) == set(symbols)
+        for symbol, frame in actual.items():
+            pd.testing.assert_frame_equal(frame, read_daily_file(daily / f"{symbol}.parquet"))
 
 
 def test_chan_live_features_read_canonical_market_partitions(tmp_path: Path, monkeypatch) -> None:

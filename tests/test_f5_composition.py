@@ -1,5 +1,4 @@
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from contextlib import contextmanager
 
@@ -91,10 +90,12 @@ def test_sealed_export_lifetime_and_failure_cleanup(monkeypatch, tmp_path):
         assert events[-1] == "exited"
         events.append("released")
 
-    monkeypatch.setitem(sys.modules, "quant.data.market_snapshot", SimpleNamespace(
-        export_market_snapshot=export, pinned_market_snapshot=pin,
-        release_market_snapshot_reader=release,
-    ))
+    from quant.data import market_snapshot
+
+    monkeypatch.setattr(market_snapshot, "export_market_snapshot", export)
+    monkeypatch.setattr(market_snapshot, "pinned_market_snapshot", pin)
+    monkeypatch.setattr(market_snapshot, "current_market_snapshot", lambda: SimpleNamespace(manifest=content))
+    monkeypatch.setattr(market_snapshot, "release_market_snapshot_reader", release)
     with pytest.raises(RuntimeError, match="consumer failed"):
         with sealed_core_market_inputs(tmp_path) as snapshot:
             assert require_pinned_market() is snapshot

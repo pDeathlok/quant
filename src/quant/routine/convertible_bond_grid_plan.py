@@ -19,9 +19,9 @@ from quant.strategies.convertible_bond.grid import (
     HoldingGridConfig,
     HoldingGridStrategy,
     add_low_position_features,
-    add_market_state_features,
+    grid_market_state,
 )
-from quant.strategies.convertible_bond.trend_enhanced import add_trend_enhanced_features
+from quant.strategies.convertible_bond.trend_enhanced import attach_trend_market_features, bond_trend_features
 
 
 CB_DATA_DIR = PROJECT_ROOT / "data/convertible_bond/tushare"
@@ -968,6 +968,24 @@ def _build_single_strategy_plan(
     }
 
 
+def _grid_features_for_day(daily: pd.DataFrame, trade_date: str) -> pd.DataFrame:
+    # Keep complete per-bond histories for rolling features and streaks. Only
+    # narrow market inputs and the requested day's wide rows survive a batch.
+    codes = daily["ts_code"].astype(str).str.upper()
+    unique_codes = codes.unique()
+    market_parts = []
+    day_parts = []
+    for start in range(0, len(unique_codes), 64):
+        rows = daily.loc[codes.isin(unique_codes[start:start + 64])]
+        batch = bond_trend_features(add_low_position_features(rows))
+        market_parts.append(batch[["trade_date", "close", "double_low", "trend_strength"]].copy())
+        day_parts.append(batch.loc[batch["trade_date"].eq(trade_date)].copy())
+    market = pd.concat(market_parts, ignore_index=True)
+    day = pd.concat(day_parts, ignore_index=True)
+    day = day.merge(grid_market_state(market), on="trade_date", how="left")
+    return attach_trend_market_features(day, market)
+
+
 def build_convertible_bond_grid_plan(
     trade_date: str | None = None,
     limit: int = 18,
@@ -1008,8 +1026,7 @@ def build_convertible_bond_grid_plan(
     premium_coverage = _premium_coverage_for_date(daily, resolved_trade_date)
 
     daily = daily[daily["trade_date"].astype(str) <= resolved_trade_date].copy()
-    featured = add_trend_enhanced_features(add_market_state_features(add_low_position_features(daily)))
-    day = featured[featured["trade_date"].astype(str) == resolved_trade_date].copy()
+    day = _grid_features_for_day(daily, resolved_trade_date)
     prepared_basic = _prepare_basic(basic)
     prepared_call = _prepare_call(call)
     active_basic = _active_basic(prepared_basic, resolved_trade_date)

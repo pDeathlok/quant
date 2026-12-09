@@ -16,7 +16,7 @@ import pandas as pd
 from quant.data import MarketDataStore, MarketDataStoreConfig, read_partitioned_symbol_file
 from quant.data.source_merge import normalize_ts_code
 from quant.data.tushare_fetcher import TushareDataFetcher
-from quant.features.variable_library import calculate_project_extra_features
+from quant.features.variable_library import build_continuous_ohlc, project_kdj_features
 from quant.routine.convertible_bond_grid_plan import CB_BASIC_PATH, CB_DATA_DIR
 from quant.routine.paths import DAILY_DIR, PROJECT_ROOT
 
@@ -266,7 +266,7 @@ def _prepare_stock_daily(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _market_snapshot_from_daily(daily: pd.DataFrame) -> dict[str, Any]:
     try:
-        features = calculate_project_extra_features(daily)
+        features = project_kdj_features(build_continuous_ohlc(daily))
     except Exception:
         return {
             "stock_price": _rounded(daily["close"].iloc[-1]),

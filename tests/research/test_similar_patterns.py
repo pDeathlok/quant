@@ -346,10 +346,10 @@ def test_matrix_cache_matches_legacy_threshold_scan_and_invalidates(tmp_path: Pa
     for target_symbol, rows in actual.items():
         observed = [
             (row["symbol"], row["date"], row["distance"], row["similarity"])
-            for row in rows
+            for row in rows.to_dict("records")
         ]
         assert observed == expected[target_symbol]
-    assert [row["date"] for row in actual["T1.SZ"]] == [
+    assert actual["T1.SZ"]["date"].tolist() == [
         pd.Timestamp("2020-01-12"),
         pd.Timestamp("2020-01-21"),
         pd.Timestamp("2020-01-31"),

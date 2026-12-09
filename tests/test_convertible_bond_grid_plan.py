@@ -259,3 +259,22 @@ def test_convertible_bond_reference_fallback_does_not_advance_poll_watermark() -
         "status": "failed",
         "polled_through": None,
     }
+
+
+def test_single_day_grid_features_match_full_market_across_batches():
+    from quant.routine.convertible_bond_grid_plan import _grid_features_for_day
+    from quant.strategies.convertible_bond.grid import add_low_position_features, add_market_state_features
+    from quant.strategies.convertible_bond.trend_enhanced import add_trend_enhanced_features
+
+    dates = pd.bdate_range("2025-01-01", periods=260).strftime("%Y%m%d")
+    daily = pd.DataFrame([
+        {"ts_code": f"CB{code}", "trade_date": date, "close": 100 + code + day / 10,
+         "bond_over_rate": 10 + code % 5}
+        for code in range(66)
+        for day, date in enumerate(dates)
+        if code % 4 or day % 5
+    ])
+    reference = add_trend_enhanced_features(add_market_state_features(add_low_position_features(daily)))
+    expected = reference.loc[reference["trade_date"].eq(dates[-1])].reset_index(drop=True)
+    actual = _grid_features_for_day(daily, dates[-1])
+    pd.testing.assert_frame_equal(actual, expected, check_like=True)

@@ -14,8 +14,9 @@ import shutil
 import sys
 import uuid
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -31,6 +32,7 @@ from quant.research import rule_windows
 from quant.data import MarketDataStore, MarketDataStoreConfig
 from quant.data.atomic_io import atomic_write_json
 from quant.data.source_merge import normalize_tushare_daily
+from quant.features.factor_execution import bounded_executor_results
 from quant.features.b1_gate import B1_GATE_METRIC_COLUMNS, calculate_b1_gate
 from quant.features.daily_factor_layer import (
     DEFAULT_FACTOR_ROOT,
@@ -42,6 +44,7 @@ B1_GATE_CACHE = PROJECT_ROOT / "data/features/b1/b1_gate_candidates.parquet"
 B1_GATE_MANIFEST = PROJECT_ROOT / "data/features/b1/b1_gate_manifest.json"
 CACHE_IDENTITY_SCHEMA_VERSION = 2
 DEFAULT_BATCH_SIZE = 16
+_MARKET_READ_BATCH_SYMBOLS = 256
 HASH_CHUNK_SIZE = 1024 * 1024
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -237,12 +240,12 @@ def _partitioned_source_identity(
     size+mtime; on a normal day only the current month needs to be re-hashed.
     """
 
-    from quant.data.market_snapshot import current_market_snapshot
+    from quant.data.market_snapshot import current_market_snapshot, manifest_fingerprint
 
     pinned = current_market_snapshot()
     if pinned is not None:
         return {
-            "fingerprint": _stable_json_fingerprint({
+            "fingerprint": manifest_fingerprint({
                 "dataset": pinned.manifest["datasets"][daily_dir.name],
                 "history_start": history_start.strftime("%Y-%m-%d"),
                 "processed_through": processed_through.strftime("%Y-%m-%d"),
@@ -819,12 +822,10 @@ def _process_symbol_batch(
     ]
 
 
-def _task_batches(
-    tasks: list[tuple[str, pd.DataFrame]],
-    batch_size: int,
-) -> list[list[tuple[str, pd.DataFrame]]]:
-    size = max(1, int(batch_size))
-    return [tasks[index : index + size] for index in range(0, len(tasks), size)]
+def _task_batches(tasks, batch_size):
+    groups = iter(tasks)
+    while batch := list(islice(groups, max(1, int(batch_size)))):
+        yield batch
 
 
 def _merge_incremental_cache(
@@ -971,23 +972,43 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             return fast_result
 
     market_read_started = perf_counter()
-    market = store.read_market_range(
-        args.daily_dir.name,
-        start_date=history_start.strftime("%Y%m%d"),
-    )
-    timings["market_read_seconds"] = perf_counter() - market_read_started
-    if market.empty:
-        raise RuntimeError(
-            f"No canonical daily rows found for {history_start:%Y-%m-%d}+"
+    sealed = source_identity.get("source_type") == "sealed_canonical_export"
+    dataset = args.daily_dir.name
+    start = history_start.strftime("%Y%m%d")
+    if sealed:
+        # The sealed reader verifies the file set and its maximum date. Each
+        # read below loads complete histories for a bounded slice of symbols.
+        symbols = store.list_symbols(dataset)
+        def read_batches():
+            for i in range(0, len(symbols), _MARKET_READ_BATCH_SYMBOLS):
+                read_started = perf_counter()
+                frame = store.read_market_range(dataset, start_date=start, symbols=symbols[i:i + _MARKET_READ_BATCH_SYMBOLS])
+                timings["market_read_seconds"] += perf_counter() - read_started
+                yield frame
+
+        timings["market_read_seconds"] = perf_counter() - market_read_started
+        frames = read_batches()
+        processed_through = latest_before.normalize()
+    else:
+        market = store.read_market_range(
+            args.daily_dir.name,
+            start_date=history_start.strftime("%Y%m%d"),
         )
-    market_dates = pd.to_datetime(
-        market.get("date", market.get("trade_date")),
-        errors="coerce",
-    )
-    processed_through = market_dates.max()
-    if pd.isna(processed_through):
-        raise RuntimeError("Canonical daily rows have no valid trade date")
-    processed_through = processed_through.normalize()
+        timings["market_read_seconds"] = perf_counter() - market_read_started
+        if market.empty:
+            raise RuntimeError(
+                f"No canonical daily rows found for {history_start:%Y-%m-%d}+"
+            )
+        market_dates = pd.to_datetime(
+            market.get("date", market.get("trade_date")),
+            errors="coerce",
+        )
+        processed_through = market_dates.max()
+        if pd.isna(processed_through):
+            raise RuntimeError("Canonical daily rows have no valid trade date")
+        processed_through = processed_through.normalize()
+        frames = iter((market,))
+        del market_dates
     revision_after_read = store.dataset_revision(args.daily_dir.name)
     if revision_before is not None and revision_after_read != revision_before:
         raise RuntimeError("canonical market source changed during market read")
@@ -1054,13 +1075,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             sql_url=store.config.sql_url,
         )
 
-    tasks = [
-        (str(symbol), group.reset_index(drop=True))
-        for symbol, group in market.groupby("ts_code", sort=False)
-    ]
-    source_symbol_count = len(tasks)
-    batches = _task_batches(tasks, args.batch_size)
-    worker_batch_count = len(batches)
+    source_symbol_count = 0
+    worker_batch_count = 0
+    observed_max = None
+
+    def task_batches():
+        nonlocal source_symbol_count, worker_batch_count, observed_max
+        for frame in frames:
+            if frame.empty:
+                continue
+            latest = pd.to_datetime(frame.get("date", frame.get("trade_date")), errors="coerce").max()
+            if pd.notna(latest):
+                observed_max = latest if observed_max is None else max(observed_max, latest)
+            groups = ((str(symbol), group.reset_index(drop=True))
+                      for symbol, group in frame.groupby("ts_code", sort=False))
+            for batch in _task_batches(groups, args.batch_size):
+                source_symbol_count += len(batch)
+                worker_batch_count += 1
+                yield batch, rebuild_from.strftime("%Y-%m-%d"), args.factor_mode, args.factor_root
+
     family_frames: list[pd.DataFrame] = []
     extended_frames: list[pd.DataFrame] = []
     b1_gate_frames: list[pd.DataFrame] = []
@@ -1071,18 +1104,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     processed_symbols = 0
     next_progress = 500
     with ProcessPoolExecutor(max_workers=max(1, args.workers)) as executor:
-        futures = [
-            executor.submit(
-                _process_symbol_batch,
-                batch,
-                rebuild_from.strftime("%Y-%m-%d"),
-                args.factor_mode,
-                args.factor_root,
-            )
-            for batch in batches
-        ]
-        for future in as_completed(futures):
-            for item in future.result():
+        for result in bounded_executor_results(
+            executor, _process_symbol_batch, task_batches(), max_pending=2 * max(1, args.workers),
+        ):
+            for item in result:
                 processed_symbols += 1
                 factor_cache_modes[item["factor_cache_mode"]] += 1
                 if item["family"] is not None and not item["family"].empty:
@@ -1098,31 +1123,36 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                             "errors": item["errors"],
                         }
                     )
-            if processed_symbols >= next_progress or processed_symbols == len(tasks):
+            if processed_symbols >= next_progress:
                 print(
-                    f"  combined signals: {processed_symbols}/{len(tasks)} symbols",
+                    f"  combined signals: {processed_symbols}/{len(symbols) if sealed else source_symbol_count} symbols",
                     flush=True,
                 )
                 while next_progress <= processed_symbols:
                     next_progress += 500
+    if not source_symbol_count or observed_max is None or observed_max.normalize() != processed_through:
+        raise RuntimeError("Canonical signal input coverage differs from the verified market date")
+    print(f"  combined signals: {processed_symbols}/{source_symbol_count} symbols", flush=True)
     timings["compute_seconds"] = perf_counter() - compute_started
 
     maximum_error_rate = float(
         os.getenv("ROUTINE_SIGNAL_MAX_SYMBOL_ERROR_RATE", "0.001")
     )
-    error_rate = len(symbol_errors) / len(tasks) if tasks else 1.0
+    error_rate = len(symbol_errors) / source_symbol_count
     if error_rate > maximum_error_rate:
         examples = symbol_errors[:10]
         raise RuntimeError(
             "signal cache symbol error rate exceeded gate: "
-            f"{len(symbol_errors)}/{len(tasks)} ({error_rate:.2%}) "
+            f"{len(symbol_errors)}/{source_symbol_count} ({error_rate:.2%}) "
             f"> {maximum_error_rate:.2%}; examples={examples}"
         )
 
     # Keep the 125MB historical candidate caches out of memory while workers
     # are active. They are loaded only once, after the market/process payloads
     # can be released, and unchanged outputs are not rewritten.
-    del market, market_dates, tasks, batches, futures
+    del frames
+    if not sealed:
+        del market
     cache_read_started = perf_counter()
     baseline_manifest_snapshot = _path_snapshot(Path(args.b1_gate_manifest))
     family_cached = _load_cache(

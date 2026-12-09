@@ -2,8 +2,8 @@
   "enabled": true,
   "release_id": "application_portfolio_v1",
   "active_from": "2026-11-12",
-  "policy": "models/production/application_portfolio_v1/policy.json",
-  "policy_sha256": "1f86901c24b87bdd90cd1f5268ccbfbb487ad7b260715f3d7b7595af614760db",
+  "policy": "models/production/application_portfolio_v1_recovery_20261208/policy.json",
+  "policy_sha256": "b13e652b34499e2f128881e7b904811248498d6718cd85f147339363978ef550",
   "rankings": "data/features/application_portfolio/latest_rankings.parquet",
   "inputs": "data/features/application_portfolio/latest_inputs.parquet",
   "manifest": "data/features/application_portfolio/manifest.json"

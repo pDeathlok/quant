@@ -1,6 +1,6 @@
 {
   "schema_version": "selector-score-probability-bands-v2",
-  "generated_at": "2026-11-12T09:13:02+08:00",
+  "generated_at": "2026-12-09T06:24:48+08:00",
   "method": "strict_out_of_sample_observed_frequency_by_display_score_band",
   "score_range": [
     0.0,
@@ -22,202 +22,202 @@
       "evaluation_scope": "Fold B 样本外，next_close，horizon=5",
       "source": {
         "artifact_path": "models/production/right_side_unified_canonical_v2/ranking.joblib",
-        "artifact_sha256": "6168648ea8a3c3a44f5f4624604ac44f49bf13510e923737faf18750cd46c50e",
+        "artifact_sha256": "2dabee4fce1dad7448b3966182b8ea5574b0edf4833d864594467a8ca1e3bd3f",
         "sample_path": "reports/research/right_side_unified_canonical_v5_rule113/test_predictions.parquet",
-        "sample_sha256": "0171ea1d52bdd57c9f2b15618eb7a84b66c6c47098e402da322468851970d98d"
+        "sample_sha256": "da8966aea5c8012a573e70f0726429e88a5a7d5d827ab32ba478642eb2072418"
       },
       "bands": [
         {
           "label": "0-5",
           "min_score": 0.0,
           "max_score": 5.0,
-          "sample_count": 17138,
-          "event_count": 2042,
-          "probability_pct": 11.92
+          "sample_count": 17173,
+          "event_count": 2046,
+          "probability_pct": 11.91
         },
         {
           "label": "5-10",
           "min_score": 5.0,
           "max_score": 10.0,
-          "sample_count": 17137,
-          "event_count": 2855,
+          "sample_count": 17165,
+          "event_count": 2860,
           "probability_pct": 16.66
         },
         {
           "label": "10-15",
           "min_score": 10.0,
           "max_score": 15.0,
-          "sample_count": 17137,
-          "event_count": 3232,
-          "probability_pct": 18.86
+          "sample_count": 17158,
+          "event_count": 3237,
+          "probability_pct": 18.87
         },
         {
           "label": "15-20",
           "min_score": 15.0,
           "max_score": 20.0,
-          "sample_count": 17137,
-          "event_count": 3650,
+          "sample_count": 17152,
+          "event_count": 3653,
           "probability_pct": 21.3
         },
         {
           "label": "20-25",
           "min_score": 20.0,
           "max_score": 25.0,
-          "sample_count": 17137,
-          "event_count": 3940,
-          "probability_pct": 22.99
+          "sample_count": 17154,
+          "event_count": 3938,
+          "probability_pct": 22.96
         },
         {
           "label": "25-30",
           "min_score": 25.0,
           "max_score": 30.0,
-          "sample_count": 17138,
-          "event_count": 4074,
-          "probability_pct": 23.77
+          "sample_count": 17160,
+          "event_count": 4080,
+          "probability_pct": 23.78
         },
         {
           "label": "30-35",
           "min_score": 30.0,
           "max_score": 35.0,
-          "sample_count": 17137,
-          "event_count": 4257,
+          "sample_count": 17158,
+          "event_count": 4262,
           "probability_pct": 24.84
         },
         {
           "label": "35-40",
           "min_score": 35.0,
           "max_score": 40.0,
-          "sample_count": 17137,
-          "event_count": 4378,
-          "probability_pct": 25.55
+          "sample_count": 17156,
+          "event_count": 4379,
+          "probability_pct": 25.52
         },
         {
           "label": "40-45",
           "min_score": 40.0,
           "max_score": 45.0,
-          "sample_count": 17137,
+          "sample_count": 17163,
           "event_count": 4532,
-          "probability_pct": 26.45
+          "probability_pct": 26.41
         },
         {
           "label": "45-50",
           "min_score": 45.0,
           "max_score": 50.0,
-          "sample_count": 17137,
-          "event_count": 4625,
-          "probability_pct": 26.99
+          "sample_count": 17155,
+          "event_count": 4632,
+          "probability_pct": 27.0
         },
         {
           "label": "50-55",
           "min_score": 50.0,
           "max_score": 55.0,
-          "sample_count": 17138,
-          "event_count": 4674,
-          "probability_pct": 27.27
+          "sample_count": 17171,
+          "event_count": 4685,
+          "probability_pct": 27.28
         },
         {
           "label": "55-60",
           "min_score": 55.0,
           "max_score": 60.0,
-          "sample_count": 17136,
-          "event_count": 4675,
-          "probability_pct": 27.28
+          "sample_count": 17158,
+          "event_count": 4679,
+          "probability_pct": 27.27
         },
         {
           "label": "60-65",
           "min_score": 60.0,
           "max_score": 65.0,
-          "sample_count": 17138,
-          "event_count": 4847,
-          "probability_pct": 28.28
+          "sample_count": 17152,
+          "event_count": 4846,
+          "probability_pct": 28.25
         },
         {
           "label": "65-70",
           "min_score": 65.0,
           "max_score": 70.0,
-          "sample_count": 17137,
-          "event_count": 4959,
+          "sample_count": 17161,
+          "event_count": 4967,
           "probability_pct": 28.94
         },
         {
           "label": "70-75",
           "min_score": 70.0,
           "max_score": 75.0,
-          "sample_count": 17137,
-          "event_count": 4964,
-          "probability_pct": 28.97
+          "sample_count": 17147,
+          "event_count": 4966,
+          "probability_pct": 28.96
         },
         {
           "label": "75-80",
           "min_score": 75.0,
           "max_score": 80.0,
-          "sample_count": 17138,
-          "event_count": 5130,
-          "probability_pct": 29.93
+          "sample_count": 17167,
+          "event_count": 5133,
+          "probability_pct": 29.9
         },
         {
           "label": "80-85",
           "min_score": 80.0,
           "max_score": 85.0,
-          "sample_count": 17137,
-          "event_count": 5159,
-          "probability_pct": 30.1
+          "sample_count": 17166,
+          "event_count": 5163,
+          "probability_pct": 30.08
         },
         {
           "label": "85-90",
           "min_score": 85.0,
           "max_score": 90.0,
-          "sample_count": 17137,
-          "event_count": 5272,
-          "probability_pct": 30.76
+          "sample_count": 17175,
+          "event_count": 5281,
+          "probability_pct": 30.75
         },
         {
           "label": "90-95",
           "min_score": 90.0,
           "max_score": 95.0,
-          "sample_count": 17137,
-          "event_count": 5382,
-          "probability_pct": 31.41
+          "sample_count": 17185,
+          "event_count": 5396,
+          "probability_pct": 31.4
         },
         {
           "label": "95-96",
           "min_score": 95.0,
           "max_score": 96.0,
-          "sample_count": 3428,
+          "sample_count": 3440,
           "event_count": 1079,
-          "probability_pct": 31.48
+          "probability_pct": 31.37
         },
         {
           "label": "96-97",
           "min_score": 96.0,
           "max_score": 97.0,
-          "sample_count": 3427,
-          "event_count": 1077,
-          "probability_pct": 31.43
+          "sample_count": 3444,
+          "event_count": 1079,
+          "probability_pct": 31.33
         },
         {
           "label": "97-98",
           "min_score": 97.0,
           "max_score": 98.0,
-          "sample_count": 3428,
-          "event_count": 1151,
-          "probability_pct": 33.58
+          "sample_count": 3451,
+          "event_count": 1156,
+          "probability_pct": 33.5
         },
         {
           "label": "98-99",
           "min_score": 98.0,
           "max_score": 99.0,
-          "sample_count": 3427,
-          "event_count": 1110,
-          "probability_pct": 32.39
+          "sample_count": 3459,
+          "event_count": 1111,
+          "probability_pct": 32.12
         },
         {
           "label": "99-100",
           "min_score": 99.0,
           "max_score": 100.0,
-          "sample_count": 3428,
-          "event_count": 1493,
-          "probability_pct": 43.55
+          "sample_count": 3542,
+          "event_count": 1516,
+          "probability_pct": 42.8
         }
       ]
     },

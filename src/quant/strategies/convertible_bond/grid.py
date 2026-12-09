@@ -525,6 +525,10 @@ def add_market_state_features(daily: pd.DataFrame, window: int = 252) -> pd.Data
             premium_source = frame.get("bond_over_rate", pd.Series(np.nan, index=frame.index))
         premium = pd.to_numeric(premium_source, errors="coerce")
         frame["double_low"] = frame["close"] + premium
+    return frame.merge(grid_market_state(frame, window), on="trade_date", how="left")
+
+
+def grid_market_state(frame: pd.DataFrame, window: int = 252) -> pd.DataFrame:
     market = (
         frame.groupby("trade_date")
         .agg(
@@ -541,7 +545,7 @@ def add_market_state_features(daily: pd.DataFrame, window: int = 252) -> pd.Data
     ).clip(0, 1)
     market["market_ma_20"] = market["market_median_double_low"].rolling(20, min_periods=5).mean()
     market["market_trend_20d"] = market["market_median_double_low"] / market["market_ma_20"] - 1.0
-    return frame.merge(market.reset_index(), on="trade_date", how="left")
+    return market.reset_index()
 
 
 def summarize_position_trades(position_trades: pd.DataFrame) -> dict[str, Any]:

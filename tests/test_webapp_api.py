@@ -2172,12 +2172,10 @@ def test_resumed_refresh_starts_independent_attempt_timing(
         "manifest_path": "/tmp/old-run/manifest.json",
     }
 
-    class InlineThread:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(*args, **kwargs):
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(
@@ -2185,7 +2183,7 @@ def test_resumed_refresh_starts_independent_attempt_timing(
         "_refresh_resume_ready",
         lambda *args, **kwargs: True,
     )
-    monkeypatch.setattr(services.threading, "Thread", InlineThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")
@@ -2222,17 +2220,15 @@ def test_start_refresh_passes_successful_same_day_baseline_to_worker(
         "result": {"dependency_postflight": {"baseline_committed": True}},
     }
 
-    class CapturingThread:
-        def __init__(self, *, target, args, **kwargs) -> None:
-            captured["target"] = target
-            captured["args"] = args
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(scope, resume, run_id, **kwargs):
+        captured["args"] = (scope, resume, run_id)
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(services, "_completed_checkpoint_ready", lambda *args: True)
-    monkeypatch.setattr(services.threading, "Thread", CapturingThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")
@@ -2434,16 +2430,14 @@ def test_starting_refresh_clears_stale_manifest_path(monkeypatch, tmp_path) -> N
         "manifest_error": "old manifest error",
     }
 
-    class InlineThread:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(*args, **kwargs):
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(services, "_refresh_resume_ready", lambda *args, **kwargs: False)
-    monkeypatch.setattr(services.threading, "Thread", InlineThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")
@@ -5108,6 +5102,49 @@ def test_isolated_similar_pattern_process_forwards_progress(monkeypatch) -> None
 
     assert payload["generated_at"] == "2026-07-16T18:40:00"
     assert progress_messages == ["相似走势决策台：vector cache 200/5538 files usable=184 elapsed=14.4s"]
+
+
+@pytest.mark.parametrize("with_progress", [True, False])
+def test_similar_pattern_timeout_measures_idle_time(monkeypatch, with_progress):
+    messages = queue.Queue()
+    elapsed = 0
+
+    class Worker:
+        pid = 12345
+        alive = True
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, timeout=None):
+            nonlocal elapsed
+            if self.alive:
+                elapsed += timeout
+                if with_progress and elapsed < 15:
+                    messages.put({"type": "progress", "message": f"completed batch at {elapsed}"})
+                elif with_progress:
+                    self.alive = False
+                    messages.put({"type": "result", "ok": True, "payload": {"done": True}})
+
+        def terminate(self):
+            self.alive = False
+
+    context = SimpleNamespace(Queue=lambda: messages, Process=lambda **kwargs: Worker())
+    monkeypatch.setattr(services.mp, "get_context", lambda _: context)
+    monkeypatch.setattr(services, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(services, "_set_refresh_progress", lambda **kwargs: None)
+    monkeypatch.setattr(services, "_register_active_worker", lambda *args: None)
+    monkeypatch.setattr(services, "_clear_active_worker", lambda *args: None)
+    if with_progress:
+        assert services._run_similar_pattern_analysis_isolated(timeout_seconds=10) == {"done": True}
+        assert elapsed == 15
+    else:
+        with pytest.raises(TimeoutError):
+            services._run_similar_pattern_analysis_isolated(timeout_seconds=10)
+        assert elapsed == 10
 
 
 def test_selector_etf_context_matches_the_actual_requested_date(monkeypatch):

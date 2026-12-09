@@ -175,3 +175,75 @@ def test_runner_does_not_restart_or_resubmit_terminal_but_active_job(monkeypatch
 
     assert result["status"] == "success"
     assert restarts == [False]
+
+
+def test_isolated_worker_survives_web_owner_release(monkeypatch, tmp_path):
+    import json
+    import os
+    import subprocess
+    import time
+    from pathlib import Path
+    from quant.webapp import refresh_worker
+
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps({"status": "queued", "scope": "short", "isolated_worker": True,
+                                "run_id": "fixture", "steps": []}))
+    monkeypatch.setattr(services, "REFRESH_STATUS_PATH", path)
+    monkeypatch.setattr(services, "_REFRESH_STATUS", {"status": "idle"})
+    # Run the real worker startup and persisted-status protocol with an isolated
+    # fixture payload in place of market downloads and production publication.
+    bootstrap = """
+import os, sys, time
+from pathlib import Path
+from quant.webapp import refresh_worker, services
+root = Path(sys.argv.pop())
+refresh_worker.PROJECT_ROOT = root
+(root / ".run").mkdir(exist_ok=True)
+services.REFRESH_STATUS_PATH = root / "status.json"
+services.REFRESH_MANIFEST_ROOT = root
+def work(scope, resume, run_id, target_trade_date=None):
+    assert scope == "short" and resume == {"attempt": 1} and target_trade_date == "20261208"
+    (root / "pid").write_text(str(os.getpid()))
+    for _ in range(500):
+        if (root / "finish").exists(): break
+        time.sleep(.02)
+    services._REFRESH_STATUS.update(status="success")
+    services._persist_refresh_status_unlocked()
+services._run_latest_refresh_job_owned = work
+refresh_worker.main()
+"""
+    original_popen = subprocess.Popen
+    def launch(command, **kwargs):
+        return original_popen([command[0], "-c", bootstrap, command[-1], str(tmp_path)], **kwargs)
+    monkeypatch.setattr(refresh_worker.subprocess, "Popen", launch)
+    with refresh_worker.refresh_owner(path) as owner:
+        process = refresh_worker.spawn_refresh_worker("short", {"attempt": 1}, "fixture",
+                                                     owner=owner, target_trade_date="20261208")
+    try:
+        for _ in range(500):
+            if (tmp_path / "pid").exists() or process.poll() is not None:
+                break
+            time.sleep(.02)
+        assert int((tmp_path / "pid").read_text()) == process.pid != os.getpid()
+        assert services.get_latest_refresh_status()["job_active"]
+        assert services.start_latest_refresh("short")["run_id"] == "fixture"
+    finally:
+        (tmp_path / "finish").touch()
+        process.wait(timeout=20)
+    assert process.returncode == 0
+    status = services.get_latest_refresh_status()
+    assert status["status"] == "success" and not status["job_active"]
+    assert Path(status["manifest_path"]).is_file()
+
+
+def test_abandoned_isolated_worker_can_be_retried(monkeypatch, tmp_path):
+    import json
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps({"run_id": "abandoned", "scope": "all", "status": "running",
+                                "isolated_worker": True, "steps": [{"status": "running"}]}))
+    monkeypatch.setattr(services, "REFRESH_STATUS_PATH", path)
+    monkeypatch.setattr(services, "REFRESH_MANIFEST_ROOT", tmp_path)
+    monkeypatch.setattr(services, "_REFRESH_STATUS", {"status": "idle"})
+    result = services.get_latest_refresh_status()
+    assert result["status"] == result["steps"][0]["status"] == "failed"
+    assert json.loads(path.read_text())["status"] == "failed"

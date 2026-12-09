@@ -183,7 +183,7 @@ class ConvertibleBondTrendEnhancedSelector(ConvertibleBondSelector):
         return frame
 
 
-def add_trend_enhanced_features(daily: pd.DataFrame) -> pd.DataFrame:
+def bond_trend_features(daily: pd.DataFrame) -> pd.DataFrame:
     """Add point-in-time trend features to convertible-bond daily bars."""
     if daily.empty:
         return daily.copy()
@@ -255,8 +255,12 @@ def add_trend_enhanced_features(daily: pd.DataFrame) -> pd.DataFrame:
         premium_source = frame.get("bond_over_rate", pd.Series(np.nan, index=frame.index))
     premium = pd.to_numeric(premium_source, errors="coerce")
     frame["double_low"] = frame["close"] + premium
+    return frame
+
+
+def attach_trend_market_features(frame: pd.DataFrame, market_inputs: pd.DataFrame) -> pd.DataFrame:
     market = (
-        frame.groupby("trade_date")
+        market_inputs.groupby("trade_date")
         .agg(
             market_median_double_low=("double_low", "median"),
             market_trend_breadth=("trend_strength", lambda series: (series >= 75.0).mean()),
@@ -272,6 +276,14 @@ def add_trend_enhanced_features(daily: pd.DataFrame) -> pd.DataFrame:
         frame = frame.drop(columns=overlap_columns)
     frame = frame.merge(market.reset_index(), on="trade_date", how="left")
     return frame.sort_values(["trade_date", "ts_code"]).reset_index(drop=True)
+
+
+def add_trend_enhanced_features(daily: pd.DataFrame) -> pd.DataFrame:
+    """Add point-in-time trend features to convertible-bond daily bars."""
+    if daily.empty:
+        return daily.copy()
+    frame = bond_trend_features(daily)
+    return attach_trend_market_features(frame, frame)
 
 
 def _consecutive_true_count(series: pd.Series) -> pd.Series:

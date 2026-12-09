@@ -1566,30 +1566,28 @@ def make_cached_candidate_row(
     }
 
 
-def _make_compiled_candidate_row(
-    arrays: dict[str, np.ndarray],
-    segment: dict[str, object],
-    position: int,
-    distance: float,
-    similarity: float,
-) -> dict[str, object]:
-    return {
-        "symbol": str(segment["symbol"]),
-        "name": str(segment["name"]),
-        "industry": str(segment["industry"]),
-        "date": pd.Timestamp(str(arrays["dates"][position])),
-        "close": float(arrays["close"][position]),
-        "fwd_1d": float(arrays["fwd_1d"][position]),
-        "fwd_1d_volume_ratio": float(arrays["fwd_1d_volume_ratio"][position]),
-        "fwd_20d": float(arrays["fwd_20d"][position]),
-        "fwd_60d": float(arrays["fwd_60d"][position]),
-        "max_runup_3d": float(arrays["max_runup_3d"][position]),
-        "max_drawdown_3d": float(arrays["max_drawdown_3d"][position]),
-        "max_drawdown_60d": float(arrays["max_drawdown_60d"][position]),
-        "max_runup_60d": float(arrays["max_runup_60d"][position]),
-        "distance": distance,
-        "similarity": similarity,
-    }
+def _screened_targets(
+    vectors: np.ndarray, targets: np.ndarray, threshold: float,
+) -> Iterator[tuple[int, np.ndarray]]:
+    # Bound the float32 screening matrices independently of watchlist length.
+    for start in range(0, len(targets), 16):
+        screen = _threshold_screen_mask(vectors, targets[start:start + 16], threshold)
+        for offset in range(screen.shape[1]):
+            yield start + offset, screen[:, offset]
+
+
+def _exact_distances(
+    vectors: np.ndarray, positions: np.ndarray, target: np.ndarray,
+) -> np.ndarray:
+    distances = np.empty(len(positions), dtype=np.float32)
+    # Advanced indexing creates a private copy. Reuse it for the subtraction.
+    batch_rows = max(1, (4 * 1024 * 1024) // (target.size * target.itemsize))
+    for start in range(0, len(positions), batch_rows):
+        batch = positions[start:start + batch_rows]
+        delta = vectors[batch]
+        delta -= target
+        distances[start:start + len(batch)] = np.linalg.norm(delta, axis=1)
+    return distances
 
 
 def _threshold_screen_mask(
@@ -1669,7 +1667,7 @@ def _scan_compiled_threshold_cache(
     config: SimilarPatternConfig,
     target_symbol_set: set[str],
     progress_callback: Callable[[str], None] | None = None,
-) -> tuple[dict[str, list[dict[str, object]]], int]:
+) -> tuple[dict[str, pd.DataFrame], int]:
     threshold = float(config.similarity_threshold or 0.0)
     target_symbols = list(target_vectors)
     target_matrix = np.vstack(
@@ -1680,7 +1678,8 @@ def _scan_compiled_threshold_cache(
         raise ValueError(
             f"target vector dimension mismatch: expected={expected_dim} actual={target_matrix.shape[1]}"
         )
-    matches: dict[str, list[dict[str, object]]] = {symbol: [] for symbol in target_symbols}
+    matches: dict[str, list[dict[str, np.ndarray]]] = {symbol: [] for symbol in target_symbols}
+    counts = dict.fromkeys(target_symbols, 0)
     chunks = compiled.manifest["chunks"]
     if not isinstance(chunks, list):
         raise ValueError("compiled cache manifest has invalid chunks")
@@ -1722,16 +1721,16 @@ def _scan_compiled_threshold_cache(
                     eligible[int(segment["start"]) : int(segment["stop"])] = False
             scanned_candidates += int(np.count_nonzero(eligible))
 
-            screen = _threshold_screen_mask(vectors, target_matrix, threshold)
-            for target_number, target_symbol in enumerate(target_symbols):
-                screened_positions = np.flatnonzero(screen[:, target_number] & eligible)
+            labels = {
+                key: np.array([str(segment[key]) for segment in segments], dtype=object)
+                for key in ("symbol", "name", "industry")
+            }
+            for target_number, mask in _screened_targets(vectors, target_matrix, threshold):
+                target_symbol = target_symbols[target_number]
+                screened_positions = np.flatnonzero(mask & eligible)
                 if len(screened_positions) == 0:
                     continue
-                exact_vectors = np.asarray(vectors[screened_positions], dtype=np.float32)
-                distances = np.linalg.norm(
-                    exact_vectors - target_matrix[target_number],
-                    axis=1,
-                )
+                distances = _exact_distances(vectors, screened_positions, target_matrix[target_number])
                 similarities = np.float32(1.0) / (np.float32(1.0) + distances)
                 passing = similarities >= threshold
                 passing_positions = screened_positions[passing]
@@ -1752,34 +1751,39 @@ def _scan_compiled_threshold_cache(
                     selected_positions,
                     side="right",
                 )
-                for position, passing_offset, segment_id in zip(
-                    selected_positions,
-                    passing_offsets,
-                    selected_segment_ids,
-                ):
-                    matches[target_symbol].append(
-                        _make_compiled_candidate_row(
-                            arrays,
-                            segments[int(segment_id)],
-                            int(position),
-                            float(passing_distances[passing_offset]),
-                            float(passing_similarities[passing_offset]),
-                        )
-                    )
+                # Keep column arrays until the result frame is needed. One Python
+                # dictionary per historical match dominates memory on long scans.
+                matches[target_symbol].append({
+                    **{key: values[selected_segment_ids] for key, values in labels.items()},
+                    "date": arrays["dates"][selected_positions].astype("datetime64[ns]"),
+                    **{key: arrays[key][selected_positions].astype(np.float64)
+                       for key in _MATRIX_CACHE_FLOAT_FIELDS},
+                    "distance": passing_distances[passing_offsets].astype(np.float64),
+                    "similarity": passing_similarities[passing_offsets].astype(np.float64),
+                })
+                counts[target_symbol] += len(selected_positions)
 
             if chunk_number % 10 == 0 or chunk_number == len(chunks):
-                counts = ", ".join(
-                    f"{symbol}={len(rows):,}" for symbol, rows in matches.items()
+                count_text = ", ".join(
+                    f"{symbol}={count:,}" for symbol, count in counts.items()
                 )
                 message = (
                     f"matrix threshold scan {chunk_number}/{len(chunks)} chunks, "
-                    f"candidates={scanned_candidates:,}, matches: {counts}, "
+                    f"candidates={scanned_candidates:,}, matches: {count_text}, "
                     f"elapsed={perf_counter() - started:.1f}s"
                 )
                 print(f"  {message}", flush=True)
                 if progress_callback:
                     progress_callback(message)
-    return matches, scanned_candidates
+    frames = {}
+    for symbol in target_symbols:
+        parts = matches.pop(symbol)
+        columns = {}
+        if parts:
+            for key in parts[0]:
+                columns[key] = np.concatenate([part[key] for part in parts])
+        frames[symbol] = pd.DataFrame(columns, copy=False)
+    return frames, scanned_candidates
 
 
 def candidate_end_indices(daily: pd.DataFrame, config: SimilarPatternConfig) -> range:
@@ -2057,7 +2061,7 @@ def _analyze_targets_by_threshold(
 
     target_vectors = {symbol: context["vector"] for symbol, context in target_contexts.items()}
     target_symbol_set = {symbol.upper() for symbol in target_contexts}
-    target_matches: dict[str, list[dict[str, object]]] = {symbol: [] for symbol in target_contexts}
+    target_matches = {symbol: [] for symbol in target_contexts}
 
     if max_symbols is not None:
         files = files[:max_symbols]
@@ -2066,7 +2070,7 @@ def _analyze_targets_by_threshold(
     started = perf_counter()
     cache_mode = "daily_files"
     compiled_manifest: dict[str, object] | None = None
-    compiled_scan_complete = False
+    compiled_cases: dict[str, pd.DataFrame] | None = None
     matrix_cache_disabled = os.getenv("SIMILAR_PATTERN_DISABLE_MATRIX_CACHE", "").strip().lower() in {
         "1",
         "true",
@@ -2087,7 +2091,7 @@ def _analyze_targets_by_threshold(
                 print(f"  {message}", flush=True)
                 if progress_callback:
                     progress_callback(message)
-            target_matches, scanned_candidates = _scan_compiled_threshold_cache(
+            compiled_cases, scanned_candidates = _scan_compiled_threshold_cache(
                 compiled,
                 target_vectors,
                 config,
@@ -2095,7 +2099,6 @@ def _analyze_targets_by_threshold(
                 progress_callback,
             )
             cache_mode = "matrix_chunks"
-            compiled_scan_complete = True
         except VectorCachePendingError:
             raise
         except Exception as exc:
@@ -2103,10 +2106,9 @@ def _analyze_targets_by_threshold(
             print(f"  {message}", flush=True)
             if progress_callback:
                 progress_callback(message)
-            target_matches = {symbol: [] for symbol in target_contexts}
             scanned_candidates = 0
 
-    if not compiled_scan_complete:
+    if compiled_cases is None:
         cache_mode = "legacy_npz" if vector_cache_dir is not None else "daily_files"
         for n, path in enumerate(files, start=1):
             symbol = path.stem
@@ -2191,7 +2193,7 @@ def _analyze_targets_by_threshold(
 
     results: dict[str, SimilarPatternResult] = {}
     for symbol, context in target_contexts.items():
-        cases = pd.DataFrame(target_matches[symbol])
+        cases = compiled_cases.pop(symbol) if compiled_cases is not None else pd.DataFrame(target_matches.pop(symbol))
         if cases.empty:
             cases = pd.DataFrame(
                 columns=[

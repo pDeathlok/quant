@@ -25,10 +25,9 @@ from quant.routine.rotating_logs import (
     DEFAULT_WEBAPP_LOG_MAX_BYTES,
 )
 from quant.routine.tushare_availability import (
+    RETRY_INTERVAL_SECONDS,
     is_tushare_data_missing,
     market_now,
-    tushare_retry_deadline,
-    tushare_retry_delay,
 )
 
 
@@ -497,7 +496,18 @@ def summarize_error(status: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _tushare_missing_error(status: Mapping[str, Any]) -> str | None:
+def _retryable_data_error(status: Mapping[str, Any]) -> str | None:
+    error = status.get("error")
+    if isinstance(error, str) and error.strip():
+        # The composed refresh callback records historical repair failures
+        # in the top-level error, even when it has no step result.
+        summary = error.strip().splitlines()[0]
+        if (
+            "historical daily repair failed" in summary.lower()
+            or "历史底层数据完整性门禁失败" in summary
+        ):
+            return summary
+
     results = status.get("result")
     if isinstance(results, Mapping):
         for payload in results.values():
@@ -516,7 +526,6 @@ def _tushare_missing_error(status: Mapping[str, Any]) -> str | None:
                     last_line = detail.strip().splitlines()[-1]
                     if is_tushare_data_missing(last_line):
                         return last_line
-    error = status.get("error")
     if isinstance(error, str) and error.strip():
         last_line = error.strip().splitlines()[-1]
         if is_tushare_data_missing(last_line):
@@ -631,7 +640,8 @@ def _run_refresh_workflow_locked(
     env_values = load_env_file(config.env_path)
     os.environ.update(env_values)
 
-    decision = decide_trade_day(target_date=target_date or now_fn().date(), fetcher_factory=fetcher_factory)
+    refresh_date = target_date or now_fn().date()
+    decision = decide_trade_day(target_date=refresh_date, fetcher_factory=fetcher_factory)
     print_fn(f"[trade-day] {decision.reason}")
     if decision.error:
         return {
@@ -675,7 +685,6 @@ def _run_refresh_workflow_locked(
 
     attempts = 0
     ordinary_failures = 0
-    deadline = tushare_retry_deadline(decision.trade_date, now_fn())
     while True:
         try:
             status = client.get_status()
@@ -697,10 +706,7 @@ def _run_refresh_workflow_locked(
         else:
             attempts += 1
             print_fn(f"[refresh] 提交刷新，第 {attempts} 次（普通错误最多 {config.max_attempts} 次）")
-            status = (
-                client.start_refresh(config.scope, trade_date=target_date.isoformat())
-                if target_date is not None else client.start_refresh(config.scope)
-            )
+            status = client.start_refresh(config.scope, trade_date=refresh_date.isoformat())
             print_fn(
                 "[refresh] "
                 f"status={status.get('status')} percent={status.get('percent')} message={status.get('message')}"
@@ -766,23 +772,19 @@ def _run_refresh_workflow_locked(
                 "manifest_path": terminal.get("manifest_path"),
             }
 
-        missing_error = _tushare_missing_error(terminal)
+        data_error = _retryable_data_error(terminal)
         retry_delay = config.retry_delay_seconds
-        if missing_error and deadline is not None:
-            retry_delay = tushare_retry_delay(deadline, now_fn())
-            if retry_delay is None:
-                print_fn(f"[retry] 已到北京时间 17:20 截止时间，Tushare 数据仍缺失：{missing_error}")
-            else:
-                print_fn(
-                    f"[retry] Tushare 数据尚未完整，{retry_delay:g} 秒后重试，"
-                    f"截止北京时间 17:20，不占普通错误重试次数：{missing_error}"
-                )
+        if data_error:
+            retry_delay = RETRY_INTERVAL_SECONDS
+            print_fn(
+                f"[retry] 数据检查或补修失败，{retry_delay:g} 秒后重试，"
+                f"不占普通错误重试次数：{data_error}"
+            )
         else:
             ordinary_failures += 1
 
-        if (
+        if not data_error and (
             terminal.get("current_step") == "index_futures"
-            or retry_delay is None
             or ordinary_failures >= config.max_attempts
         ):
             return {
@@ -797,7 +799,7 @@ def _run_refresh_workflow_locked(
                 "manifest_path": terminal.get("manifest_path"),
             }
 
-        if not (missing_error and deadline is not None):
+        if not data_error:
             print_fn(
                 "[retry] "
                 f"检测到终态 {terminal.get('status')}，准备在 {retry_delay:.0f}s 后自动重试"
@@ -866,7 +868,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="状态长时间无变化时的超时秒数",
     )
     parser.add_argument("--retry-delay", type=float, default=5.0, help="失败后重试前等待秒数")
-    parser.add_argument("--max-attempts", type=int, default=3, help="普通失败最多尝试次数；当日 Tushare 缺失每 10 分钟重试至北京时间 17:20")
+    parser.add_argument("--max-attempts", type=int, default=3, help="普通失败最多尝试次数；数据未齐、历史行情审计或补修失败时每 10 分钟重试")
     parser.add_argument("--log-file", default=str(DEFAULT_LOG_PATH), help="服务启动日志路径")
     parser.add_argument("--pid-file", default=str(DEFAULT_PID_PATH), help="常驻后台服务 pid 文件路径")
     restart_group = parser.add_mutually_exclusive_group()

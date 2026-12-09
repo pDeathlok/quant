@@ -476,27 +476,28 @@ def _align_weekly_ma(df: pd.DataFrame) -> pd.DataFrame:
     return aligned.reindex(df.index)[keep[1:]]
 
 
+def project_kdj_features(price_df: pd.DataFrame) -> pd.DataFrame:
+    """Calculate project KDJ on the caller's continuous-price OHLCV history."""
+    daily = KDJ().compute(price_df)
+    daily = daily[["K", "D", "J"]].rename(columns={"K": "kdj_d_k", "D": "kdj_d_d", "J": "kdj_d_j"})
+    return pd.concat([
+        daily,
+        _align_resampled_kdj(price_df, "W-FRI", "kdj_w"),
+        _align_resampled_kdj(price_df, "ME", "kdj_m"),
+    ], axis=1)
+
+
 def calculate_project_extra_features(
     df: pd.DataFrame,
     *,
     price_builder=build_continuous_ohlc,
 ) -> pd.DataFrame:
     """Calculate reusable project-level variables not covered by legacy factors."""
-    out = pd.DataFrame(index=df.index)
     price_df = price_builder(df)
     close = price_df["close"]
     volume = df["volume"]
 
-    kdj_d = KDJ().compute(price_df)
-    out["kdj_d_k"] = kdj_d["K"]
-    out["kdj_d_d"] = kdj_d["D"]
-    out["kdj_d_j"] = kdj_d["J"]
-    out = pd.concat([
-        out,
-        _align_resampled_kdj(price_df, "W-FRI", "kdj_w"),
-        _align_resampled_kdj(price_df, "ME", "kdj_m"),
-        _align_weekly_ma(price_df),
-    ], axis=1)
+    out = pd.concat([project_kdj_features(price_df), _align_weekly_ma(price_df)], axis=1)
 
     bbi = calc_bbi(close)
     ma60 = close.rolling(60).mean()

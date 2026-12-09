@@ -64,12 +64,10 @@ def test_daily_basic_receives_requested_date(monkeypatch):
 def test_service_passes_date_to_background_job_without_cross_date_resume(monkeypatch):
     calls = []
 
-    class Thread:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def start(self):
-            pass
+    def spawn(scope, resume, run_id, *, owner, target_trade_date):
+        from types import SimpleNamespace
+        calls.append({"args": (scope, resume, run_id), "kwargs": {"target_trade_date": target_trade_date}})
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(pipeline, "_latest_daily_trade_date", lambda: "20261028")
     monkeypatch.setattr(services, "_REFRESH_STATUS", {"status": "failed"})
@@ -77,7 +75,7 @@ def test_service_passes_date_to_background_job_without_cross_date_resume(monkeyp
     monkeypatch.setattr(services, "_refresh_resume_ready", lambda *args: True)
     monkeypatch.setattr(services, "_completed_checkpoint_ready", lambda *args: False)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
-    monkeypatch.setattr(services.threading, "Thread", Thread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     result = services.start_latest_refresh(target_trade_date="2026-10-28")
     assert calls[0]["kwargs"] == {"target_trade_date": "20261028"}
     assert calls[0]["args"][1] is None
@@ -85,6 +83,7 @@ def test_service_passes_date_to_background_job_without_cross_date_resume(monkeyp
 
 
 def test_other_dates_success_does_not_satisfy_requested_date(monkeypatch, tmp_path):
+    from datetime import date
     from quant.routine import web_refresh_runner as runner
 
     class Client:
@@ -93,7 +92,8 @@ def test_other_dates_success_does_not_satisfy_requested_date(monkeypatch, tmp_pa
         def get_status(self):
             return {"status": "idle"}
 
-        def start_refresh(self, scope):
+        def start_refresh(self, scope, *, trade_date):
+            assert trade_date == "2026-10-29"
             self.starts += 1
             return {"status": "queued"}
 
@@ -111,7 +111,7 @@ def test_other_dates_success_does_not_satisfy_requested_date(monkeypatch, tmp_pa
         runner.RefreshRunnerConfig(
             project_root=tmp_path, env_path=tmp_path / "missing.env",
             runner_lock_path=tmp_path / "runner.lock",
-        ), print_fn=lambda _: None,
+        ), target_date=date(2026, 10, 29), print_fn=lambda _: None,
     )
     assert result["status"] == "success"
     assert client.starts == 2
