@@ -23,8 +23,12 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Mapping
 
+from quant.webapp.refresh_worker import refresh_owner, spawn_refresh_worker
+
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from quant.features.factor_execution import (
     configured_worker_budget,
@@ -1234,21 +1238,38 @@ def get_byd_daily_strategy(
     return payload
 
 
-@lru_cache(maxsize=1)
+def _publication_cache(*, maxsize):
+    def decorate(function):
+        @lru_cache(maxsize=maxsize)
+        def cached(generation, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            view = current_publication()
+            return cached(view.generation if view else None, *args, **kwargs)
+
+        wrapped.cache_clear = cached.cache_clear
+        wrapped.cache_info = cached.cache_info
+        return wrapped
+    return decorate
+
+
+@_publication_cache(maxsize=1)
 def _long_research_module():
     from quant.research import long_dividend_quality
 
     return long_dividend_quality
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _tea_master_research_module():
     from quant.research import tea_master_long
 
     return tea_master_long
 
 
-@lru_cache(maxsize=2)
+@_publication_cache(maxsize=2)
 def _load_live_long_base_full_cached(
     signal_date: str | None,
     source_fingerprint: str | None = None,
@@ -1273,7 +1294,7 @@ def _load_live_long_base_full_cached(
     return features, daily_basic, stock_basic, coverage
 
 
-@lru_cache(maxsize=2)
+@_publication_cache(maxsize=2)
 def _load_live_long_base_cached(
     signal_date: str | None,
     source_fingerprint: str | None = None,
@@ -1502,7 +1523,7 @@ def _prepare_tea_master_live_data(
     return merged, stock_basic, coverage
 
 
-@lru_cache(maxsize=2)
+@_publication_cache(maxsize=2)
 def _tea_master_live_scores_cached(
     signal_date: str | None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
@@ -1841,7 +1862,7 @@ def _write_filesystem_workspace_snapshot(
     )
 
 
-@lru_cache(maxsize=4)
+@_publication_cache(maxsize=4)
 def _chan_model_strategy_dates() -> set[str]:
     source = CHAN_MODEL_STRATEGY_SCORED_PATH if CHAN_MODEL_STRATEGY_SCORED_PATH.exists() else CHAN_MODEL_SCORED_PATH
     if not source.exists():
@@ -2426,7 +2447,7 @@ def _long_good_price_assessment(row: pd.Series) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _long_price_score_backtest_payload() -> dict[str, Any]:
     """Load the versioned, reproducible price-score band calibration."""
 
@@ -3021,7 +3042,7 @@ def _decorate_long_recommendation_display(
     return item
 
 
-@lru_cache(maxsize=8)
+@_publication_cache(maxsize=8)
 def _build_tea_master_stock_pool_cached(variant_key: str, signal_date: str | None) -> dict[str, Any]:
     module = _tea_master_research_module()
     config_name = TEA_LONG_VARIANTS.get(variant_key, variant_key)
@@ -3104,7 +3125,7 @@ def _build_tea_master_stock_pool_cached(variant_key: str, signal_date: str | Non
     }
 
 
-@lru_cache(maxsize=8)
+@_publication_cache(maxsize=8)
 def _build_long_stock_pool_cached(variant_key: str, signal_date: str | None, persist_state: bool) -> dict[str, Any]:
     module = _long_research_module()
     variant = LONG_VARIANTS.get(variant_key, variant_key)
@@ -3502,7 +3523,7 @@ def _normalize_watch_symbol(raw_symbol: str) -> str:
     return symbol
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _stock_basic_for_similar_patterns() -> pd.DataFrame:
     return load_stock_basic(PROJECT_ROOT / "data/raw/stock_basic.parquet")
 
@@ -4384,13 +4405,10 @@ def refresh_similar_pattern_watchlist_scores() -> dict[str, Any]:
             # The similarity product gate also owns source/reference freshness.
             # Use its existing daily workflow rather than publishing scores with
             # an incomplete dependency audit. Failure propagates to apply rollback.
-            run_id = _new_refresh_run_id("similar")
-            _run_latest_refresh_job("similar", run_id=run_id)
+            status = _wait_for_workspace_refresh("similar")
             published = store.view()
-            with _REFRESH_LOCK:
-                status = dict(_REFRESH_STATUS)
             if (
-                status.get("run_id") != run_id
+                status.get("scope") != "similar"
                 or status.get("status") != "success"
                 or published.generation == previous.generation
             ):
@@ -5110,7 +5128,7 @@ def _selector_snapshot_matches_current_ranking_source(
     )
 
 
-@lru_cache(maxsize=32)
+@_publication_cache(maxsize=32)
 def _selector_snapshot_dates_cached(
     strategies: tuple[str, ...],
     include_extended: bool,
@@ -5196,7 +5214,7 @@ def _resolve_selector_signal_date(
     return previous[-1] if previous else target_iso
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _latest_candidate_signal_date() -> str | None:
     """Latest date available from strategy candidate/model caches."""
 
@@ -5911,7 +5929,7 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _selector_score_probability_bands() -> dict[str, Any]:
     """Load OOT band frequencies only when they match active artifacts."""
 
@@ -6185,13 +6203,10 @@ def get_convertible_bond_allotments(
                 DEFAULT_ALLOTMENT_STAGE_SCOPE,
             ):
                 raise ValueError("已启用发布快照，独立配债刷新必须使用每日更新的默认参数")
-            run_id = _new_refresh_run_id("cbAllotment")
-            _run_latest_refresh_job("cbAllotment", run_id=run_id)
+            status = _wait_for_workspace_refresh("cbAllotment")
             published = store.view()
-            with _REFRESH_LOCK:
-                status = dict(_REFRESH_STATUS)
             if (
-                status.get("run_id") != run_id
+                status.get("scope") != "cbAllotment"
                 or status.get("status") != "success"
                 or published.generation == previous.generation
             ):
@@ -6613,7 +6628,7 @@ def _exit_rule_text(rule: str) -> str:
     return rule
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _extended_playbooks() -> dict[str, pd.Series]:
     if not EXTENDED_PLAYBOOK.exists():
         return {}
@@ -6623,7 +6638,7 @@ def _extended_playbooks() -> dict[str, pd.Series]:
     return {str(row["signal"]): row for _, row in df.iterrows()}
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _extended_model_playbooks() -> dict[str, pd.Series]:
     if not EXTENDED_MODEL_PLAYBOOK.exists():
         return {}
@@ -6633,7 +6648,7 @@ def _extended_model_playbooks() -> dict[str, pd.Series]:
     return {str(row["signal"]): row for _, row in df.iterrows()}
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _extended_model_risk_managed_playbooks() -> dict[str, pd.Series]:
     if not EXTENDED_MODEL_SUMMARY.exists():
         return {}
@@ -6678,7 +6693,7 @@ def _model_playbook_for(signal_key: str) -> pd.Series | None:
     return playbook
 
 
-@lru_cache(maxsize=8)
+@_publication_cache(maxsize=8)
 def _model_scored_candidates_for_date(signal_date: str | None = None) -> dict[tuple[str, str], pd.Series]:
     # Once both unified rankers are active, per-strategy Z-skill model scores
     # are rollback-only artifacts.  Signal discovery still comes from the
@@ -6805,7 +6820,7 @@ def _model_filtered_signal_payload(signal_key: str, model_score: pd.Series) -> d
     })
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _vegas_tunnel_best_metrics() -> pd.Series | None:
     path = latest_vegas_report_file("vegas_tunnel_param_grid_summary_*.csv")
     if path is None:
@@ -6905,7 +6920,7 @@ def _fill_stock_profile(stock: dict[str, Any], signal_date: str | None = None) -
     return stock
 
 
-@lru_cache(maxsize=16384)
+@_publication_cache(maxsize=16384)
 def _daily_profile_at_or_before(symbol: str, signal_date: str | None = None) -> dict[str, Any]:
     if not symbol:
         return {}
@@ -7036,7 +7051,7 @@ def _signal_dynamic_strength(signal: dict[str, Any]) -> float:
     return float(np.clip(strength, -2.0, 4.0))
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _selector_buy_hold_score_artifact() -> dict[str, Any]:
     if not SELECTOR_BUY_HOLD_SCORE_CALIBRATION.exists():
         return {}
@@ -7166,7 +7181,7 @@ def _sample_raw_scores(frame: pd.DataFrame, *, mode: str) -> pd.Series:
     )
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _selector_score_calibration() -> dict[str, Any]:
     if not SELECTOR_HISTORY_SIGNAL_SAMPLES.exists():
         return {}
@@ -7261,7 +7276,7 @@ def _aggregate_raw_scores(signal_scores: list[float], group_count: int, *, reson
     return float(best + resonance + group_bonus)
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _selector_buy_hold_models() -> dict[str, dict[str, Any]]:
     try:
         import joblib
@@ -7302,7 +7317,7 @@ def _selector_buy_hold_models() -> dict[str, dict[str, Any]]:
     return artifacts
 
 
-@lru_cache(maxsize=32)
+@_publication_cache(maxsize=32)
 def _selector_model_feature_rows(signal_date: str) -> dict[str, dict[str, Any]]:
     if not SELECTOR_MODEL_HISTORY.exists():
         return {}
@@ -7321,7 +7336,7 @@ def _selector_model_feature_rows(signal_date: str) -> dict[str, dict[str, Any]]:
     }
 
 
-@lru_cache(maxsize=32)
+@_publication_cache(maxsize=32)
 def _selector_model_score_date(signal_date: str | None) -> str | None:
     """Use the requested market date; never substitute an older feature date."""
     if not signal_date:
@@ -7500,7 +7515,7 @@ def _selector_watchlist_feature_row_from_daily(
     return values
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _selector_active_model_features() -> tuple[str, ...]:
     artifacts = _selector_buy_hold_models()
     if not artifacts:
@@ -7838,7 +7853,7 @@ def _selector_live_feature_rows(
     return result
 
 
-@lru_cache(maxsize=4096)
+@_publication_cache(maxsize=4096)
 def _selector_watchlist_feature_row(symbol: str, signal_date: str) -> dict[str, Any]:
     """Build the return-model factors for a stock outside the daily candidate list."""
     candidate = _selector_model_feature_rows(signal_date).get(symbol)
@@ -8526,7 +8541,7 @@ def _diversify_default_rows(rows: list[dict[str, Any]], limit: int = DEFAULT_SEL
     return selected
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _family_best_metrics() -> dict[str, pd.Series]:
     path = latest_report_file("latest_b1_family_rule_backtest.csv") or latest_report_file(FAMILY_RULE_PATTERN)
     if not path:
@@ -8545,7 +8560,7 @@ def _family_best_metrics() -> dict[str, pd.Series]:
     return {str(row["family"]): row for _, row in best.iterrows()}
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _family_best_metrics_by_signal() -> dict[str, pd.Series]:
     path = latest_report_file("latest_b1_family_rule_backtest.csv") or latest_report_file(FAMILY_RULE_PATTERN)
     if not path:
@@ -8564,7 +8579,7 @@ def _family_best_metrics_by_signal() -> dict[str, pd.Series]:
     return {str(row["signal"]): row for _, row in best.iterrows()}
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _family_risk_managed_metrics_by_signal() -> dict[str, pd.Series]:
     path = latest_report_file("latest_b1_family_rule_backtest.csv") or latest_report_file(FAMILY_RULE_PATTERN)
     if not path:
@@ -8771,17 +8786,29 @@ def _parse_tvb_metrics(raw: Any) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=16)
+def _family_rows_for_date(signal_date: str | None, columns: list[str] | None = None) -> pd.DataFrame:
+    schema = pq.read_schema(FAMILY_SIGNAL_CACHE)
+    if columns is not None:
+        columns = [col for col in columns if col in schema.names]
+    if pa.types.is_timestamp(schema.field("date").type):
+        target = pd.Timestamp(signal_date) if signal_date else pd.read_parquet(
+            FAMILY_SIGNAL_CACHE, columns=["date"]
+        )["date"].max()
+        if pd.isna(target):
+            return pd.DataFrame(columns=columns or schema.names)
+        return pd.read_parquet(FAMILY_SIGNAL_CACHE, columns=columns, filters=[("date", "==", target)])
+    # Older files can carry text dates that need pandas' original normalization.
+    frame = pd.read_parquet(FAMILY_SIGNAL_CACHE, columns=columns)
+    frame["date"] = pd.to_datetime(frame["date"])
+    target = pd.Timestamp(signal_date) if signal_date else frame["date"].max()
+    return frame.loc[frame["date"].eq(target)]
+
+
+@_publication_cache(maxsize=16)
 def _family_signals_for_date(signal_date: str | None = None) -> dict[str, list[dict[str, Any]]]:
     scored = _model_scored_candidates_for_date(signal_date)
     if FAMILY_SIGNAL_CACHE.exists():
-        cached = pd.read_parquet(FAMILY_SIGNAL_CACHE)
-        cached["date"] = pd.to_datetime(cached["date"])
-        if signal_date:
-            selected_date = pd.to_datetime(signal_date)
-        else:
-            selected_date = cached["date"].max()
-        latest_rows = cached[cached["date"] == selected_date].copy()
+        latest_rows = _family_rows_for_date(signal_date)
         signal_rows: dict[str, list[dict[str, Any]]] = {}
         for _, row in latest_rows.iterrows():
             symbol = str(row.get("symbol"))
@@ -8844,7 +8871,7 @@ def _left_side_ranked_signal(strategy_group: str) -> dict[str, Any]:
     )
 
 
-@lru_cache(maxsize=1)
+@_publication_cache(maxsize=1)
 def _left_side_ranked_metrics() -> dict[str, Any] | None:
     """Load legacy Top20 metrics only for the model they describe."""
 
@@ -9010,17 +9037,11 @@ def _latest_family_signals() -> dict[str, list[dict[str, Any]]]:
     return _family_signals_for_date(None)
 
 
-@lru_cache(maxsize=16)
+@_publication_cache(maxsize=16)
 def _family_profiles_for_date(signal_date: str | None = None) -> dict[str, dict[str, Any]]:
     if not FAMILY_SIGNAL_CACHE.exists():
         return {}
-    cached = pd.read_parquet(FAMILY_SIGNAL_CACHE)
-    cached["date"] = pd.to_datetime(cached["date"])
-    if signal_date:
-        selected_date = pd.to_datetime(signal_date)
-    else:
-        selected_date = cached["date"].max()
-    latest_rows = cached[cached["date"] == selected_date].copy()
+    latest_rows = _family_rows_for_date(signal_date, ["symbol", "name", "date", "close", "industry"])
     profiles: dict[str, dict[str, Any]] = {}
     for _, row in latest_rows.iterrows():
         symbol = str(row.get("symbol"))
@@ -9038,7 +9059,7 @@ def _latest_family_profiles() -> dict[str, dict[str, Any]]:
     return _family_profiles_for_date(None)
 
 
-@lru_cache(maxsize=4)
+@_publication_cache(maxsize=4)
 def _latest_extended_signals(signal_date: str | None) -> dict[str, dict[str, Any]]:
     if EXTENDED_SIGNAL_CACHE.exists():
         try:
@@ -11409,6 +11430,44 @@ def _run_latest_refresh_job_in_generation(
             delattr(_REFRESH_CONTEXT, "run_id")
 
 
+def _wait_for_workspace_refresh(scope):
+    from time import sleep
+
+    status = start_latest_refresh(scope)
+    run_id = status["run_id"]
+    while status.get("scope") == scope and status.get("run_id") == run_id:
+        if status.get("status") in {"success", "failed"} and not status.get("job_active"):
+            return status
+        sleep(0.5)
+        status = get_latest_refresh_status()
+    raise RuntimeError("Another refresh owns the workspace")
+
+
+def _fail_refresh_worker_unlocked(reason):
+    now = datetime.now().isoformat(timespec="seconds")
+    _REFRESH_STATUS.update(status="failed", finished_at=now, updated_at=now,
+                           message="独立刷新进程未完成", error=reason)
+    for step in _REFRESH_STATUS.get("steps", []):
+        if step.get("status") == "running":
+            step["status"] = "failed"
+    _persist_refresh_status_unlocked()
+    return dict(_REFRESH_STATUS)
+
+
+def _sync_refresh_worker_unlocked(owner):
+    persisted = _load_persisted_refresh_status()
+    if owner is None:
+        status = persisted or _REFRESH_STATUS
+        return {**_refresh_status_for_client_unlocked(status), "job_active": True}
+    if not persisted or not persisted.get("isolated_worker"):
+        return None
+    _REFRESH_STATUS.clear()
+    _REFRESH_STATUS.update(persisted)
+    if persisted.get("status") in {"queued", "running"}:
+        return _fail_refresh_worker_unlocked("刷新进程已退出，未写入终态")
+    return _refresh_status_for_client_unlocked(_REFRESH_STATUS)
+
+
 def start_latest_refresh(scope: str = "all", target_trade_date: str | None = None) -> dict[str, Any]:
     if target_trade_date is not None:
         target = date.fromisoformat(target_trade_date)
@@ -11423,7 +11482,10 @@ def start_latest_refresh(scope: str = "all", target_trade_date: str | None = Non
     refresh_label = REFRESH_SCOPE_LABELS[refresh_scope]
     resume_status: dict[str, Any] | None = None
     run_id = _new_refresh_run_id(refresh_scope)
-    with _REFRESH_LOCK:
+    with _REFRESH_LOCK, refresh_owner(REFRESH_STATUS_PATH) as owner:
+        external = _sync_refresh_worker_unlocked(owner)
+        if external and external.get("job_active"):
+            return external
         current_status = _ensure_refresh_scope(dict(_REFRESH_STATUS))
         if _refresh_job_active_unlocked(current_status):
             return _refresh_status_for_client_unlocked(current_status)
@@ -11458,17 +11520,11 @@ def start_latest_refresh(scope: str = "all", target_trade_date: str | None = Non
             resume_status,
             refresh_scope,
         )
-        thread = threading.Thread(
-            target=_run_latest_refresh_job,
-            args=(refresh_scope, resume_status, run_id),
-            kwargs={"target_trade_date": target_trade_date} if target_trade_date else {},
-            name=f"quant-{refresh_scope}-refresh",
-            daemon=True,
-        )
         attempt_started_at = datetime.now().isoformat(timespec="seconds")
         _REFRESH_STATUS.update(
             {
                 "status": "queued",
+                "isolated_worker": True,
                 "run_id": run_id,
                 "trade_date": target_trade_date or _source_expected_trade_date(
                     (resume_status or {}).get("result")
@@ -11500,12 +11556,19 @@ def start_latest_refresh(scope: str = "all", target_trade_date: str | None = Non
             }
         )
         _persist_refresh_status_unlocked()
-        thread.start()
+        try:
+            process = spawn_refresh_worker(refresh_scope, resume_status, run_id, owner=owner,
+                                           target_trade_date=target_trade_date)
+        except Exception as exc:
+            return _fail_refresh_worker_unlocked(str(exc))
+        threading.Thread(target=process.wait, name=f"reap-{run_id}", daemon=True).start()
         return dict(_REFRESH_STATUS)
 
 
 def get_latest_refresh_status() -> dict[str, Any]:
-    with _REFRESH_LOCK:
+    with _REFRESH_LOCK, refresh_owner(REFRESH_STATUS_PATH) as owner:
+        if (status := _sync_refresh_worker_unlocked(owner)) is not None:
+            return status
         if _REFRESH_STATUS.get("status") == "idle":
             persisted = _load_persisted_refresh_status()
             if persisted and persisted.get("status") != "idle":
@@ -11521,6 +11584,23 @@ def _selected_extended_keys(strategies: list[str] | None) -> set[str]:
     selected = _strategy_filter_members(strategies)
     known = {str(item.get("key", "")).upper() for item in EXTENDED_STRATEGIES}
     return selected & known
+
+
+def _stock_selector_feature_profiles(signal_date: str | None) -> pd.DataFrame:
+    schema = pq.read_schema(FEATURE_PATH)
+    columns = [key for key in ("date", "symbol", "name", "industry", "close") if key in schema.names]
+    dates = pd.to_datetime(pd.read_parquet(FEATURE_PATH, columns=["date"])["date"])
+    eligible = dates[dates <= pd.Timestamp(signal_date)] if signal_date else dates
+    feature_date = eligible.max() if not eligible.empty else dates.max()
+    if pd.isna(feature_date):
+        return pd.DataFrame(columns=columns).set_index("symbol")
+    if pa.types.is_timestamp(schema.field("date").type):
+        rows = pd.read_parquet(FEATURE_PATH, columns=columns, filters=[("date", "==", feature_date)])
+    else:
+        rows = pd.read_parquet(FEATURE_PATH, columns=columns)
+        rows["date"] = pd.to_datetime(rows["date"])
+        rows = rows.loc[rows["date"].eq(feature_date)]
+    return rows.drop_duplicates("symbol").set_index("symbol")
 
 
 def get_stock_selector_payload(
@@ -11565,17 +11645,7 @@ def get_stock_selector_payload(
             _fill_stock_profile(stocks[symbol], effective_signal_date)
         stocks[symbol]["signals"].append(_b1_model_signal(row))
 
-    schema_cols = set(pd.read_parquet(FEATURE_PATH).columns)
-    profile_cols = [col for col in ["date", "symbol", "name", "industry", "close"] if col in schema_cols]
-    features = pd.read_parquet(FEATURE_PATH, columns=profile_cols)
-    features["date"] = pd.to_datetime(features["date"])
-    if effective_signal_date:
-        target = pd.to_datetime(effective_signal_date)
-        available = features[features["date"] <= target]["date"]
-        feature_date = available.max() if not available.empty else features["date"].max()
-    else:
-        feature_date = features["date"].max()
-    latest = features[features["date"] == feature_date].drop_duplicates("symbol").set_index("symbol")
+    latest = _stock_selector_feature_profiles(effective_signal_date)
     for symbol, signals in _family_signals_for_date(effective_signal_date).items():
         if symbol not in stocks:
             profile = _family_profiles_for_date(effective_signal_date).get(symbol)

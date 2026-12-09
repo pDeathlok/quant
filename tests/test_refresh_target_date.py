@@ -64,12 +64,10 @@ def test_daily_basic_receives_requested_date(monkeypatch):
 def test_service_passes_date_to_background_job_without_cross_date_resume(monkeypatch):
     calls = []
 
-    class Thread:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-        def start(self):
-            pass
+    def spawn(scope, resume, run_id, *, owner, target_trade_date):
+        from types import SimpleNamespace
+        calls.append({"args": (scope, resume, run_id), "kwargs": {"target_trade_date": target_trade_date}})
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(pipeline, "_latest_daily_trade_date", lambda: "20261028")
     monkeypatch.setattr(services, "_REFRESH_STATUS", {"status": "failed"})
@@ -77,7 +75,7 @@ def test_service_passes_date_to_background_job_without_cross_date_resume(monkeyp
     monkeypatch.setattr(services, "_refresh_resume_ready", lambda *args: True)
     monkeypatch.setattr(services, "_completed_checkpoint_ready", lambda *args: False)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
-    monkeypatch.setattr(services.threading, "Thread", Thread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     result = services.start_latest_refresh(target_trade_date="2026-10-28")
     assert calls[0]["kwargs"] == {"target_trade_date": "20261028"}
     assert calls[0]["args"][1] is None

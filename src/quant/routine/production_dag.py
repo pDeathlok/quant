@@ -70,8 +70,8 @@ def production_output_node_ids(
 def sealed_core_market_inputs(project_root: Path) -> Iterator[InputSnapshot]:
     """Acquire only after source writes, retain bytes until all core workers finish."""
     from quant.data import MarketDataStore, MarketDataStoreConfig
-    from quant.data.market_snapshot import export_market_snapshot, pinned_market_snapshot, release_market_snapshot_reader
-    from quant.routine.checkpoint_store import canonical_fingerprint
+    from quant.data.market_snapshot import export_market_snapshot, manifest_fingerprint, pinned_market_snapshot, release_market_snapshot_reader
+    from quant.data.market_snapshot import current_market_snapshot
     from quant.routine.operation_identity import dataset_manifest_changes
     from quant.infrastructure.publication import publication_path
 
@@ -91,45 +91,41 @@ def sealed_core_market_inputs(project_root: Path) -> Iterator[InputSnapshot]:
             store, Path(directory) / "sealed", datasets=("daily", *supplemental),
             supplemental_sources=supplemental,
         )
-        manifest = json.loads(sealed.manifest_path.read_text())
-        if (not isinstance(manifest, dict) or manifest.get("fingerprint") != sealed.fingerprint
-                or canonical_fingerprint({key: value for key, value in manifest.items() if key != "fingerprint"})
-                != sealed.fingerprint):
-            raise ValueError("Sealed export manifest does not match the acquired descriptor")
-        try:
-            previous = json.loads(publication_path(project_root / CORE_SOURCE_MANIFEST).read_text())
-            if (not isinstance(previous, dict) or not isinstance(previous.get("datasets"), dict)
-                    or previous.get("fingerprint") != canonical_fingerprint({
-                        key: value for key, value in previous.items() if key != "fingerprint"
-                    })):
-                previous = {}
-        except (OSError, ValueError):
-            previous = {}
-        dataset_fingerprints = {
-            dataset: canonical_fingerprint({"dataset": dataset, "content": entry})
-            for dataset, entry in manifest["datasets"].items()
-        }
-        snapshot = InputSnapshot(
-            fingerprint=sealed.fingerprint,
-            payload={
-                "manifest_path": str(sealed.manifest_path),
-                "sealed_datasets": tuple(dataset_fingerprints),
-                "dataset_fingerprints": dataset_fingerprints,
-                "dataset_changes": {
-                    dataset: asdict(dataset_manifest_changes(previous.get("datasets", {}).get(dataset), entry))
-                    for dataset, entry in manifest["datasets"].items()
-                },
-                "export_seconds": round(monotonic() - started, 3),
-                "capture_metrics": sealed.metrics,
-                "export_bytes": sum(path.stat().st_size for path in sealed.root.rglob("*") if path.is_file()),
-            },
-            changes=NodeChanges(full_rebuild=True),
-        )
-        del previous, manifest  # Consumers use the verified pinned reader below.
         try:
             with pinned_market_snapshot(sealed.manifest_path) as acquired:
                 if acquired.fingerprint != sealed.fingerprint:
                     raise ValueError("Pinned market fingerprint changed after export acquisition")
+                manifest = current_market_snapshot().manifest
+                try:
+                    previous = json.loads(publication_path(project_root / CORE_SOURCE_MANIFEST).read_text())
+                    if (not isinstance(previous, dict) or not isinstance(previous.get("datasets"), dict)
+                            or previous.get("fingerprint") != manifest_fingerprint({
+                                key: value for key, value in previous.items() if key != "fingerprint"
+                            })):
+                        previous = {}
+                except (OSError, ValueError):
+                    previous = {}
+                dataset_fingerprints = {
+                    dataset: manifest_fingerprint({"dataset": dataset, "content": entry})
+                    for dataset, entry in manifest["datasets"].items()
+                }
+                snapshot = InputSnapshot(
+                    fingerprint=sealed.fingerprint,
+                    payload={
+                        "manifest_path": str(sealed.manifest_path),
+                        "sealed_datasets": tuple(dataset_fingerprints),
+                        "dataset_fingerprints": dataset_fingerprints,
+                        "dataset_changes": {
+                            dataset: asdict(dataset_manifest_changes(previous.get("datasets", {}).get(dataset), entry))
+                            for dataset, entry in manifest["datasets"].items()
+                        },
+                        "export_seconds": round(monotonic() - started, 3),
+                        "capture_metrics": sealed.metrics,
+                        "export_bytes": sum(path.stat().st_size for path in sealed.root.rglob("*") if path.is_file()),
+                    },
+                    changes=NodeChanges(full_rebuild=True),
+                )
+                del previous
                 with pinned_market_inputs(snapshot):
                     yield snapshot
         finally:

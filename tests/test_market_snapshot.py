@@ -700,3 +700,32 @@ else:
         env = {**os.environ, **pinned_market_environment(), "MARKET_DATA_SQL_URL": "invalid-driver://must-not-open"}
         process = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
     assert process.stdout.strip() == "cached-once-and-failed-closed"
+
+
+def test_compact_symbol_coverage_and_legacy_change_detection(tmp_path):
+    from quant.data import market_snapshot as snapshots
+    from quant.routine.operation_identity import dataset_manifest_changes
+
+    codes = [f"{i:06}.SZ" for i in range(80)]
+    frame = pd.DataFrame({"ts_code": codes, "trade_date": ["20261208"] * len(codes)})
+    part = tmp_path / "daily_partitioned/year_month=202612"
+    part.mkdir(parents=True)
+    frame.to_parquet(part / "data.parquet", index=False)
+    store = MarketDataStore(MarketDataStoreConfig(root=tmp_path, backend="parquet"))
+    sealed = snapshots.export_market_snapshot(store, tmp_path / "sealed")
+    reader = snapshots.SnapshotReader(sealed.manifest_path, expected_fingerprint=sealed.fingerprint)
+    entry = reader.manifest["datasets"]["daily"]
+    assert "symbol_bits" in entry["files"][0]
+    assert reader.list_symbols("daily") == codes
+    assert reader.read("daily", symbols=codes[::9])["ts_code"].tolist() == codes[::9]
+    assert reader.read("daily", symbols=["outside"]).empty
+    legacy_chunk = {k: v for k, v in entry["files"][0].items() if k != "symbol_bits"}
+    legacy_chunk["symbols"] = codes
+    legacy = {k: v for k, v in entry.items() if k != "symbol_dictionary"}
+    legacy["files"] = [legacy_chunk]
+    unchanged = dataset_manifest_changes(legacy, entry)
+    assert not unchanged.full_rebuild and not unchanged.keys and not unchanged.partitions
+    legacy_chunk["sha256"] = "0" * 64
+    changed = dataset_manifest_changes(legacy, entry)
+    assert changed.keys == tuple(codes)
+    assert changed.partitions == ("20261208",)

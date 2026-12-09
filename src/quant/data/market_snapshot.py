@@ -19,6 +19,7 @@ from pathlib import Path
 from time import monotonic
 from typing import BinaryIO, Iterator
 
+import numpy as np
 import pandas as pd
 
 MANIFEST_ENV = "QUANT_PINNED_MARKET_MANIFEST"
@@ -41,8 +42,58 @@ def _handle_digest(handle: BinaryIO) -> str:
     return result.hexdigest()
 
 
-def _identity(value: dict) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def manifest_fingerprint(value: dict) -> str:
+    """Hash the original canonical JSON bytes, encoding one file record at a time."""
+    digest = hashlib.sha256()
+
+    def update(item):
+        if isinstance(item, dict) and (item is value or "datasets" in item or "files" in item or item is value.get("datasets")):
+            digest.update(b"{")
+            for index, key in enumerate(sorted(item)):
+                if index:
+                    digest.update(b",")
+                digest.update(json.dumps(key).encode() + b":")
+                if key == "files":
+                    digest.update(b"[")
+                    for number, chunk in enumerate(item[key]):
+                        if number:
+                            digest.update(b",")
+                        update(chunk)
+                    digest.update(b"]")
+                else:
+                    update(item[key])
+            digest.update(b"}")
+        else:
+            digest.update(json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+
+    update(value)
+    return digest.hexdigest()
+
+
+def _pack_chunk_symbols(entry, chunk, indices):
+    symbols = chunk["symbols"]
+    if len(symbols) < 32:
+        return
+    table = entry.setdefault("symbol_dictionary", [])
+    for symbol in symbols:
+        if symbol not in indices:
+            indices[symbol] = len(table)
+            table.append(symbol)
+    bits = bytearray((len(table) + 7) // 8)
+    for symbol in symbols:
+        index = indices[symbol]
+        bits[index // 8] |= 1 << (index % 8)
+    chunk["symbol_bits"] = bits.hex()
+    del chunk["symbols"]
+
+
+def chunk_symbols(entry, chunk):
+    if "symbol_bits" not in chunk:
+        return chunk["symbols"]
+    table = entry["symbol_dictionary"]
+    raw = bytes.fromhex(chunk["symbol_bits"])
+    positions = np.flatnonzero(np.unpackbits(np.frombuffer(raw, dtype=np.uint8), bitorder="little"))
+    return [table[i] for i in positions]
 
 
 def _date_blocks(frame: pd.DataFrame) -> list[dict]:
@@ -295,6 +346,7 @@ class SnapshotReader:
     def __init__(self, manifest_path: Path, *, expected_fingerprint: str | None = None):
         self.manifest_path = Path(manifest_path).absolute()
         self.root = self.manifest_path.parent
+        self._symbol_indices = {}
         try:
             fd = os.open(self.manifest_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as handle:
@@ -306,12 +358,13 @@ class SnapshotReader:
                 if _stat_identity(os.fstat(handle.fileno())) != self._manifest_stat:
                     raise ValueError("manifest changed during read")
             self.manifest = json.loads(payload)
+            del payload
             if not isinstance(self.manifest, dict):
                 raise ValueError("manifest is not a mapping")
             content = {key: value for key, value in self.manifest.items() if key != "fingerprint"}
-            if self.manifest.get("schema") != 1 or self.manifest.get("status") != "sealed":
+            if self.manifest.get("schema") not in (1, 2) or self.manifest.get("status") != "sealed":
                 raise ValueError("unsealed source")
-            if _identity(content) != self.manifest["fingerprint"]:
+            if manifest_fingerprint(content) != self.manifest["fingerprint"]:
                 raise ValueError("manifest identity mismatch")
             if expected_fingerprint is not None and self.manifest["fingerprint"] != expected_fingerprint:
                 raise ValueError("pinned manifest was replaced")
@@ -325,6 +378,15 @@ class SnapshotReader:
                     raise ValueError("invalid dataset schema")
                 if not {"ts_code", "trade_date"} <= set(entry["columns"]):
                     raise ValueError("missing identity columns")
+                table = entry.get("symbol_dictionary", [])
+                self._symbol_indices[name] = {symbol: i for i, symbol in enumerate(table)}
+                if len(self._symbol_indices[name]) != len(table):
+                    raise ValueError("duplicate snapshot dictionary entries")
+                for chunk in entry["files"]:
+                    if "symbol_bits" in chunk:
+                        bits = int.from_bytes(bytes.fromhex(chunk["symbol_bits"]), "little")
+                        if not bits or bits.bit_length() > len(table) or "symbols" in chunk:
+                            raise ValueError("invalid snapshot symbol bitset")
                 if _date(entry.get("start_date")) != entry.get("start_date"):
                     raise ValueError("noncanonical coverage date")
             if _manifest_identity(self.manifest_path) != self._manifest_stat:
@@ -350,6 +412,23 @@ class SnapshotReader:
         return self.read(dataset, start_date=entry.get("start_date"),
                          symbols=symbols if symbols is not None else entry.get("symbols"), columns=columns)
 
+    def _symbol_filter(self, dataset, symbols):
+        if symbols is None:
+            return lambda chunk: True
+        wanted = set(symbols)
+        table = self._symbol_indices[dataset]
+        mask = 0
+        for symbol in wanted:
+            if symbol in table:
+                mask |= 1 << table[symbol]
+
+        def matches(chunk):
+            if "symbol_bits" in chunk:
+                return bool(mask & int.from_bytes(bytes.fromhex(chunk["symbol_bits"]), "little"))
+            return not wanted.isdisjoint(chunk["symbols"])
+
+        return matches
+
     def _metadata_chunks(self, dataset: str, symbol: str | None = None) -> list[dict]:
         try:
             entry = self.manifest["datasets"][dataset]
@@ -357,20 +436,26 @@ class SnapshotReader:
             raise MarketSnapshotError(f"Dataset was not sealed: {dataset}") from exc
         if symbol is not None and entry.get("symbols") is not None and symbol not in entry["symbols"]:
             raise MarketSnapshotError("Requested universe is outside the sealed coverage")
-        chunks = [chunk for chunk in entry["files"] if symbol is None or symbol in chunk["symbols"]]
+        matches = self._symbol_filter(dataset, [symbol] if symbol is not None else None)
+        chunks = [chunk for chunk in entry["files"] if matches(chunk)]
         for chunk in chunks:
             with _verified_file(self._chunk_path(chunk), chunk["sha256"]):
                 pass
         return chunks
 
     def list_symbols(self, dataset: str) -> list[str]:
-        return sorted({symbol for chunk in self._metadata_chunks(dataset) for symbol in chunk["symbols"]})
+        chunks = self._metadata_chunks(dataset)
+        entry = self.manifest["datasets"][dataset]
+        symbols = set(entry.get("symbol_dictionary", []))
+        for chunk in chunks:
+            symbols.update(chunk.get("symbols", ()))
+        return sorted(symbols)
 
     def latest_date(self, dataset: str, symbol: str | None = None) -> pd.Timestamp | None:
         chunks = self._metadata_chunks(dataset, symbol)
         if not chunks:
             return None
-        if symbol is None or all(chunk["symbols"] == [symbol] for chunk in chunks):
+        if symbol is None or all(chunk.get("symbols") == [symbol] for chunk in chunks):
             return pd.Timestamp(max(chunk["max_date"] for chunk in chunks))
         # Mixed-symbol supplemental chunks need a projected key/date read.
         dates = self.available(dataset, symbols=[symbol], columns=["trade_date"])["trade_date"]
@@ -390,9 +475,10 @@ class SnapshotReader:
         universe = entry.get("symbols")
         if universe is not None and (symbols is None or not set(symbols) <= set(universe)):
             raise MarketSnapshotError("Requested universe is outside the sealed coverage")
+        matches = self._symbol_filter(dataset, symbols)
         frames = []
         for chunk in entry["files"]:
-            if symbols is not None and not set(symbols).intersection(chunk["symbols"]):
+            if not matches(chunk):
                 continue
             if requested_start and chunk["max_date"] < requested_start:
                 continue
@@ -497,6 +583,7 @@ def _capture_supplemental_dataset(
     entry = {"columns": ["ts_code", "trade_date"], "files": [],
              "start_date": start_date, "symbols": sorted(symbols) if symbols is not None else None,
              "source_kind": "declared_file_capture"}
+    symbol_indices = {}
     counts = {"copied": 0, "normalized": 0, "empty": 0}
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="snapshot-files") as executor:
         before = dict(zip(paths, executor.map(_digest, paths)))
@@ -507,10 +594,14 @@ def _capture_supplemental_dataset(
                 path, destination / path.name, before[path], start_date, symbols,
             )
 
-        for index, (columns, chunk, mode) in enumerate(executor.map(capture, paths)):
+        window = max(1, 2 * workers)
+        captured = (result for start in range(0, len(paths), window)
+                    for result in executor.map(capture, paths[start:start + window]))
+        for index, (columns, chunk, mode) in enumerate(captured):
             if index == 0:
                 entry["columns"] = columns
             if chunk is not None:
+                _pack_chunk_symbols(entry, chunk, symbol_indices)
                 entry["files"].append(chunk)
             counts[mode] += 1
         captured_at = monotonic()
@@ -556,8 +647,9 @@ def export_market_snapshot(store, directory: Path, *, datasets=("daily",), start
     directory.parent.mkdir(parents=True, exist_ok=True)
     staging = directory.with_name(f".{directory.name}-{uuid.uuid4().hex}.building")
     staging.mkdir()
-    manifest = {"schema": 1, "status": "sealed", "datasets": {}}
+    manifest = {"schema": 2, "status": "sealed", "datasets": {}}
     metrics = {"supplemental": {}}
+    symbol_indices = {}
     canonical_started = monotonic()
     date_cache: dict[str, object] = {}
 
@@ -590,6 +682,7 @@ def export_market_snapshot(store, directory: Path, *, datasets=("daily",), start
                  "symbols": sorted(frame["ts_code"].dropna().unique().tolist())}
         if symbol is not None:
             chunk.update(date_blocks_schema=1, date_blocks=_date_blocks(frame))
+        _pack_chunk_symbols(entry, chunk, symbol_indices.setdefault(dataset, {}))
         entry["files"].append(chunk)
 
     try:
@@ -674,7 +767,7 @@ def export_market_snapshot(store, directory: Path, *, datasets=("daily",), start
             metrics["supplemental"][dataset] = capture_metrics
         if set(manifest["datasets"]) != set(datasets):
             raise MarketSnapshotError("Incomplete canonical export")
-        manifest["fingerprint"] = _identity(manifest)
+        manifest["fingerprint"] = manifest_fingerprint(manifest)
         atomic_write_json(manifest, staging / "manifest.json")
         os.replace(staging, directory)
     except BaseException:

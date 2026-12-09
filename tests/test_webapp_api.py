@@ -2167,12 +2167,10 @@ def test_resumed_refresh_starts_independent_attempt_timing(
         "manifest_path": "/tmp/old-run/manifest.json",
     }
 
-    class InlineThread:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(*args, **kwargs):
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(
@@ -2180,7 +2178,7 @@ def test_resumed_refresh_starts_independent_attempt_timing(
         "_refresh_resume_ready",
         lambda *args, **kwargs: True,
     )
-    monkeypatch.setattr(services.threading, "Thread", InlineThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")
@@ -2217,17 +2215,15 @@ def test_start_refresh_passes_successful_same_day_baseline_to_worker(
         "result": {"dependency_postflight": {"baseline_committed": True}},
     }
 
-    class CapturingThread:
-        def __init__(self, *, target, args, **kwargs) -> None:
-            captured["target"] = target
-            captured["args"] = args
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(scope, resume, run_id, **kwargs):
+        captured["args"] = (scope, resume, run_id)
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(services, "_completed_checkpoint_ready", lambda *args: True)
-    monkeypatch.setattr(services.threading, "Thread", CapturingThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")
@@ -2429,16 +2425,14 @@ def test_starting_refresh_clears_stale_manifest_path(monkeypatch, tmp_path) -> N
         "manifest_error": "old manifest error",
     }
 
-    class InlineThread:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+    from types import SimpleNamespace
 
-        def start(self) -> None:
-            pass
+    def spawn(*args, **kwargs):
+        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(services, "_REFRESH_STATUS", status)
     monkeypatch.setattr(services, "_refresh_resume_ready", lambda *args, **kwargs: False)
-    monkeypatch.setattr(services.threading, "Thread", InlineThread)
+    monkeypatch.setattr(services, "spawn_refresh_worker", spawn)
     monkeypatch.setattr(services, "_persist_refresh_status_unlocked", lambda: None)
 
     payload = services.start_latest_refresh("all")

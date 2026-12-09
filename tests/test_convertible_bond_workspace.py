@@ -308,12 +308,14 @@ def test_standalone_allotment_refresh_uses_committed_page_generation(
     monkeypatch.setattr(services, "_REFRESH_STATUS", {})
     runs = []
     builds = []
-    def run(scope, *, run_id):
+    def run(scope):
+        run_id = "test-run"
         runs.append(scope)
         services._REFRESH_STATUS.update(run_id=run_id, status="success" if publish_success else "failed", error=None if publish_success else "quality failure")
         if publish_success:
             views[0] = PublicationView(tmp_path, tmp_path / "data/publications", "new", ())
-    monkeypatch.setattr(services, "_run_latest_refresh_job", run)
+        return {**services._REFRESH_STATUS, "scope": scope}
+    monkeypatch.setattr(services, "_wait_for_workspace_refresh", run)
     def build(**kwargs):
         builds.append(kwargs["refresh"])
         view = current_publication()
@@ -357,7 +359,8 @@ def test_score_sync_updates_published_cache_atomically(monkeypatch, tmp_path, ga
     monkeypatch.setattr(services, "_similar_pattern_watchlist_profiles", lambda *a, **kw: [{"symbol": "688510.SH", "opportunity_score": 70, "holding_score": 80, "score_date": "2026-09-11", "feature_quality": {"status": "complete"}}])
     monkeypatch.setattr(services, "_read_similar_pattern_watchlist_symbols", lambda: ["688510.SH"])
     monkeypatch.setattr(services, "_REFRESH_STATUS", {})
-    def run(scope, *, run_id):
+    def run(scope):
+        run_id = "test-run"
         assert scope == "similar"
         try:
             with store.begin("score-refresh") as staged:
@@ -367,7 +370,8 @@ def test_score_sync_updates_published_cache_atomically(monkeypatch, tmp_path, ga
             services._REFRESH_STATUS.update(run_id=run_id, status="failed", error=str(exc))
         else:
             services._REFRESH_STATUS.update(run_id=run_id, status="success")
-    monkeypatch.setattr(services, "_run_latest_refresh_job", run)
+        return {**services._REFRESH_STATUS, "scope": scope}
+    monkeypatch.setattr(services, "_wait_for_workspace_refresh", run)
     if gate_passes:
         result = services.refresh_similar_pattern_watchlist_scores()
         assert result["scored_count"] == 1

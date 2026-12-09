@@ -493,8 +493,8 @@ def test_batched_incremental_output_matches_unbatched_full_golden(
     )
     pd.testing.assert_frame_equal(full_family, batched_family)
     assert set(full_family["date"]) == {rebuild_from}
-    assert len(signal_cache._task_batches(tasks, 2)) == 2
-    assert len(signal_cache._task_batches(tasks, 1)) == 3
+    assert len(list(signal_cache._task_batches(tasks, 2))) == 2
+    assert len(list(signal_cache._task_batches(tasks, 1))) == 3
 
 
 def test_incremental_merge_handles_late_correction_repeat_and_empty_candidates() -> None:
