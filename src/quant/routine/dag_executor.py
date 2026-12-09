@@ -20,6 +20,7 @@ from quant.routine.operation_contracts import (
     OperationDefinition,
     OperationHandler,
     OperationResult,
+    ResourceClaim,
 )
 from quant.routine.operation_registry import OperationRegistry
 from quant.routine.resource_scheduler import (
@@ -510,6 +511,8 @@ class DailyDagExecutor:
 
         pending = set(definitions)
         running: dict[Future[OperationResult], str] = {}
+        ready_since: dict[str, float] = {}
+        probe_seconds: dict[str, float] = {}
         operation_started: dict[str, float] = {}
         grants: dict[str, ResourceGrant] = {}
         completed: dict[str, OperationResult] = {}
@@ -562,8 +565,40 @@ class DailyDagExecutor:
                         initial_dirty_keys=dirty_keys,
                         input_snapshots=snapshots,
                     )
+                    ready_since.setdefault(operation_id, time.monotonic())
                     grant = resources.try_acquire(definition.resources)
                     if grant is None:
+                        # A verified hit only needs to read the contract and outputs.
+                        # Probe once while queued. A miss still takes the normal path,
+                        # rebuilding its identity after the full reservation is granted.
+                        if (self.checkpoint_store is None or definition.cache.mode == CacheMode.NONE
+                                or operation_id in probe_seconds or resources.budget.io_slots < 1):
+                            continue
+                        probe = resources.try_acquire(ResourceClaim(
+                            cpu_slots=1, io_slots=1, memory_mb=min(256, definition.resources.memory_mb),
+                        ))
+                        if probe is None:
+                            continue
+                        probe_start = time.monotonic()
+                        try:
+                            with probe.activate():
+                                identity, _ = self.checkpoint_store.build_identity(definition, context)
+                                cached = self.checkpoint_store.load(definition, identity)
+                        except (ValueError, OSError):
+                            cached = None
+                        finally:
+                            probe.close()
+                        probe_seconds[operation_id] = time.monotonic() - probe_start
+                        if cached is not None:
+                            pending.remove(operation_id)
+                            completed[operation_id] = replace(cached, metrics={
+                                **cached.metrics, "checkpoint_reused": True,
+                                "queue_seconds": round(probe_start - ready_since[operation_id], 3),
+                                "execution_seconds": round(probe_seconds[operation_id], 3),
+                                "checkpoint_probe_seconds": round(probe_seconds[operation_id], 3),
+                            })
+                            self._emit(operation_id, "success", checkpoint_reused=True)
+                            scheduled = True
                         continue
                     context = replace(context, resource_grant=grant)
                     pending.remove(operation_id)
@@ -583,6 +618,8 @@ class DailyDagExecutor:
                     scheduled = True
 
                 if not running:
+                    if scheduled:
+                        continue
                     if pending:
                         if ready:
                             resources.wait_for_release()
@@ -610,6 +647,8 @@ class DailyDagExecutor:
                         )
                     result = replace(result, metrics={
                         **result.metrics,
+                        "queue_seconds": round(operation_started[operation_id] - ready_since[operation_id] - probe_seconds.get(operation_id, 0), 3),
+                        "checkpoint_probe_seconds": round(probe_seconds.get(operation_id, 0), 3),
                         "execution_seconds": round(time.monotonic() - operation_started[operation_id], 3),
                     })
                     completed[operation_id] = result

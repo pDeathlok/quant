@@ -168,6 +168,11 @@ def test_selector_api_passes_and_validates_side_filter(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert captured["side"] == "right"
+    assert captured["include_extended"] is True
+    client.get("/api/selector/stocks?include_extended=false")
+    assert captured["include_extended"] is False
+    client.get("/api/selector/stocks?strategies=B1")
+    assert captured["include_extended"] is False
     assert invalid.status_code == 400
     assert invalid.json()["detail"] == "未知短线策略侧: middle"
 
